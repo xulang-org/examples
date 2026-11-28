@@ -2,6 +2,11 @@
 
 本示例展示如何使用 Xu 的 `xu-c-1` 原生 ABI，在 C 与 Xu 之间进行丰富数据类型的双向互操作，并通过 `xu native` 原生工具链生成跨平台便携式 `.xulib` 归档包。
 
+> [!TIP]
+> **选型说明：`extern "C"` + `#ffi` 与 `xu native` + `include/xu_native.h`**
+> - **对接现成 C / 系统 / 动态库**（如 `libc`、`libsqlite3`、`libSDL3`）：优先在 Xu 中使用 `extern "C"` 配合 `#ffi`，无需单独编写 C 胶水文件，支持 `c_ptr`、`@repr("C")` 与 `c_callback`（调用点位于 `unsafe { }` 内）。
+> - **封装自有 C / C++ / ObjC 代码**：使用本示例展示的 `xu native` + `include/xu_native.h` 路径打包静态 `.a` 或跨平台 `.xulib`。Xu 调用侧**无需 `unsafe`**，`xu-c-2` 可直接传递借用检查保护的零拷贝切片（`&[]int` / `$&[]int` / `&[]u8` / `$&[]u8`），并支持多平台静态切片分发。
+
 ---
 
 ## 1. 支持的数据类型与 ABI 映射规范
