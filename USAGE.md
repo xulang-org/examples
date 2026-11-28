@@ -168,7 +168,7 @@ fn (c $&Counter) inc() {
 
 fn read_name(ok bool) string {
  if !ok {
- >>> errors.new("empty")
+ >> errors.new("empty")
  }
  << "ada"
 }

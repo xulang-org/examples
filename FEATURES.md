@@ -42,7 +42,7 @@ Xu 把静态编译部署与无 GC 内存安全合成在一门系统语言里：�
 #errors
 
 fn load(ok bool) string {
- if !ok { >>> errors.new("fail") }
+ if !ok { >> errors.new("fail") }
  << "ok"
 }
 
