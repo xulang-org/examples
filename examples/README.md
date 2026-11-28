@@ -49,7 +49,33 @@ XU=/absolute/path/to/xu XU_ROOT=/absolute/path/to/xu-source make run EXAMPLE=01_
 
 | 目录 | 内容与运行提示 |
 |---|---|
-| [xacp](xacp/README.md) | 启动发现、安全启动、stdio 控制及本机 TCP 会话；使用已安装的 Xu SDK 或同级 Xu checkout，特殊构建选项见 README。 |
+| [xacp](xacp/README.md) | 启动发现、安全启动、stdio 控制及本机 TCP 会话；完整规范见 [PROTOCOL.md](xacp/PROTOCOL.md)。 |
+
+## 裸机与内核开发
+
+| 目录 | 内容与运行提示 |
+|---|---|
+| [baremetal/kernel_poc](baremetal/kernel_poc/README.md) | Freestanding 内核开发示例（`x64-none` / `arm64-none` / `riscv64-none`、MMU/IRQ、VirtIO、UEFI 与系统调用）。 |
+
+## 嵌入式与 ESP32
+
+| 目录 | 内容与运行提示 |
+|---|---|
+| [esp32](esp32/README.md) | ESP32 / ESP32-C3 裸机与 ESP-IDF 固件示例（`idf_cyd`、`xu_flipper`、`status_demo`、`mqtt_agent`）。 |
+
+## 本地 LLM 推理
+
+| 目录 | 内容与运行提示 |
+|---|---|
+| [llm_engine](llm_engine/README.md) | 纯 Xu Transformer 推理与兼容 OpenAI 的 HTTP 服务（SafeTensors / GGUF / Paged KV / LoRA / GBNF / VLM）。 |
+
+## 移动端 Phone 应用
+
+| 目录 | 内容与运行提示 |
+|---|---|
+| [phone_counter](phone_counter/README.md) | 最小 iOS / Android Phone 计数器与旋转状态保留示例。 |
+| [phone_gallery](phone_gallery/README.md) | 基于 `#ui/phone` 的多页面移动端设计画廊示例。 |
+| [phone_game](phone_game/main.xu) | 基于 `#app` 的原生 ARM64 GPU Phone 游戏呈现示例。 |
 
 ## UI 与设计系统
 
