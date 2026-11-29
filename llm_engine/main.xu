@@ -1586,6 +1586,13 @@ fn load_model_gguf_header(f &os.File, ctx_limit int, cfg_out $&ModelConfig, voca
         q_dim = n_heads * qk_hd
         rope_dim = qk_rope_head_dim
     } else {
+        if attn_key_len > 0 {
+            head_dim = attn_key_len
+            kv_dim = n_kv_heads * head_dim
+            q_dim = n_heads * head_dim
+            v_head_dim = head_dim
+        }
+        if attn_val_len > 0 { v_head_dim = attn_val_len }
         if rope_dim <= 0 || rope_dim > head_dim || (rope_dim % 2) != 0 { rope_dim = head_dim }
         qk_rope_head_dim = rope_dim
     }
@@ -1758,10 +1765,12 @@ fn count_layer_quant_elems(tensors &[]GgufTensorInfo, l int, cfg &ModelConfig, g
         k_i := find_gguf_tensor(tensors, p + "attn_k.weight")
         v_i := find_gguf_tensor(tensors, p + "attn_v.weight")
         o_i := find_gguf_tensor(tensors, p + "attn_output.weight")
-        if q_i >= 0 && tensors[q_i].gtype == gtype { l_elems += dim * dim }
+        $qd := cfg.q_dim
+        if qd <= 0 { qd = dim }
+        if q_i >= 0 && tensors[q_i].gtype == gtype { l_elems += qd * dim }
         if k_i >= 0 && tensors[k_i].gtype == gtype { l_elems += kv_dim * dim }
         if v_i >= 0 && tensors[v_i].gtype == gtype { l_elems += kv_dim * dim }
-        if o_i >= 0 && tensors[o_i].gtype == gtype { l_elems += dim * dim }
+        if o_i >= 0 && tensors[o_i].gtype == gtype { l_elems += dim * qd }
     }
     g_i := find_gguf_tensor(tensors, p + "ffn_gate.weight")
     u_i := find_gguf_tensor(tensors, p + "ffn_up.weight")
@@ -1917,7 +1926,7 @@ fn load_model_gguf_file(f &os.File, ctx_limit int, use_p4 bool) Model {
     exp_count := cfg.expert_count
     exp_hidden := cfg.expert_hidden_dim
     sh_hidden := cfg.shared_expert_hidden_dim
-    $layers_p4 := use_p4 && (is_q4 || is_q8) && (dim % 4 == 0) && (kv_dim % 4 == 0) && (hidden_dim % 4 == 0)
+    $layers_p4 := use_p4 && (is_q4 || is_q8) && (dim % 4 == 0) && (cfg.q_dim % 4 == 0) && (kv_dim % 4 == 0) && (hidden_dim % 4 == 0)
     if exp_count > 0 {
         layers_p4 = layers_p4 && (exp_hidden % 4 == 0) && (sh_hidden <= 0 || sh_hidden % 4 == 0)
     }
@@ -2248,23 +2257,25 @@ fn load_model_gguf_file(f &os.File, ctx_limit int, use_p4 bool) Model {
         bq_i := find_gguf_tensor(&tensors, prefix + "attn_q.bias")
         bk_i := find_gguf_tensor(&tensors, prefix + "attn_k.bias")
         bv_i := find_gguf_tensor(&tensors, prefix + "attn_v.bias")
+        $q_dim := cfg.q_dim
+        if q_dim <= 0 { q_dim = dim }
         if bq_i >= 0 && bk_i >= 0 && bv_i >= 0 {
             if !has_qkv_bias {
                 has_qkv_bias = true
                 for _ in 0:l {
-                    bq.push(alloc_zeros(dim))
+                    bq.push(alloc_zeros(q_dim))
                     bk.push(alloc_zeros(kv_dim))
                     bv.push(alloc_zeros(kv_dim))
                 }
             }
-            qbv := gguf_stream_f32_slice(f, data_base, &tensors[bq_i], dim) >>>
+            qbv := gguf_stream_f32_slice(f, data_base, &tensors[bq_i], q_dim) >>>
             kbv := gguf_stream_f32_slice(f, data_base, &tensors[bk_i], kv_dim) >>>
             vbv := gguf_stream_f32_slice(f, data_base, &tensors[bv_i], kv_dim) >>>
             bq.push(qbv)
             bk.push(kbv)
             bv.push(vbv)
         } else if has_qkv_bias {
-            bq.push(alloc_zeros(dim))
+            bq.push(alloc_zeros(q_dim))
             bk.push(alloc_zeros(kv_dim))
             bv.push(alloc_zeros(kv_dim))
         }
@@ -2355,10 +2366,10 @@ fn load_model_gguf_file(f &os.File, ctx_limit int, use_p4 bool) Model {
             wv_off.push(0)
             wo_off.push(load_layer_matrix(f, data_base, &tensors[wo_i], dim, cfg.n_heads * cfg.v_head_dim, is_q4, is_q8, layers_p4, $&q4_qs, $&q4_scales, $&q4_p4k4_qs, $&q4_p4k4_scales, $&q4_p4k4_cur, $&q8_qs, $&q8_scales, $&q8_p4k4_qs, $&q8_p4k4_scales, $&q8_p4k4_cur, $&weights, $&compact) >>>)
         } else {
-            wq_off.push(load_layer_matrix(f, data_base, &tensors[wq_i], dim, dim, is_q4, is_q8, layers_p4, $&q4_qs, $&q4_scales, $&q4_p4k4_qs, $&q4_p4k4_scales, $&q4_p4k4_cur, $&q8_qs, $&q8_scales, $&q8_p4k4_qs, $&q8_p4k4_scales, $&q8_p4k4_cur, $&weights, $&compact) >>>)
+            wq_off.push(load_layer_matrix(f, data_base, &tensors[wq_i], cfg.q_dim, dim, is_q4, is_q8, layers_p4, $&q4_qs, $&q4_scales, $&q4_p4k4_qs, $&q4_p4k4_scales, $&q4_p4k4_cur, $&q8_qs, $&q8_scales, $&q8_p4k4_qs, $&q8_p4k4_scales, $&q8_p4k4_cur, $&weights, $&compact) >>>)
             wk_off.push(load_layer_matrix(f, data_base, &tensors[wk_i], kv_dim, dim, is_q4, is_q8, layers_p4, $&q4_qs, $&q4_scales, $&q4_p4k4_qs, $&q4_p4k4_scales, $&q4_p4k4_cur, $&q8_qs, $&q8_scales, $&q8_p4k4_qs, $&q8_p4k4_scales, $&q8_p4k4_cur, $&weights, $&compact) >>>)
             wv_off.push(load_layer_matrix(f, data_base, &tensors[wv_i], kv_dim, dim, is_q4, is_q8, layers_p4, $&q4_qs, $&q4_scales, $&q4_p4k4_qs, $&q4_p4k4_scales, $&q4_p4k4_cur, $&q8_qs, $&q8_scales, $&q8_p4k4_qs, $&q8_p4k4_scales, $&q8_p4k4_cur, $&weights, $&compact) >>>)
-            wo_off.push(load_layer_matrix(f, data_base, &tensors[wo_i], dim, dim, is_q4, is_q8, layers_p4, $&q4_qs, $&q4_scales, $&q4_p4k4_qs, $&q4_p4k4_scales, $&q4_p4k4_cur, $&q8_qs, $&q8_scales, $&q8_p4k4_qs, $&q8_p4k4_scales, $&q8_p4k4_cur, $&weights, $&compact) >>>)
+            wo_off.push(load_layer_matrix(f, data_base, &tensors[wo_i], dim, cfg.q_dim, is_q4, is_q8, layers_p4, $&q4_qs, $&q4_scales, $&q4_p4k4_qs, $&q4_p4k4_scales, $&q4_p4k4_cur, $&q8_qs, $&q8_scales, $&q8_p4k4_qs, $&q8_p4k4_scales, $&q8_p4k4_cur, $&weights, $&compact) >>>)
         }
         if layer_moe {
             w1_off.push(0)
@@ -3315,6 +3326,42 @@ fn kv_truncate_slot(kv $&PagedKvCache, slot int, keep_tokens int) {
             kv.free_top += 1
             kv.slot_num_blocks[slot] -= 1
         }
+    }
+}
+
+struct SsmSlotSnapshot {
+    conv []f32
+    state []f32
+}
+
+fn kv_snapshot_ssm_slot(kv &PagedKvCache, slot int) SsmSlotSnapshot {
+    $c := []f32{}
+    if kv.ssm_conv_stride > 0 {
+        c_per_slot := kv.n_layers * kv.ssm_conv_stride
+        c.reserve(c_per_slot)
+        c0 := slot * c_per_slot
+        for i in 0:c_per_slot { c.push(kv.ssm_conv_state[c0 + i]) }
+    }
+    $s := []f32{}
+    if kv.ssm_state_stride > 0 {
+        s_per_slot := kv.n_layers * kv.ssm_state_stride
+        s.reserve(s_per_slot)
+        s0 := slot * s_per_slot
+        for i in 0:s_per_slot { s.push(kv.ssm_state[s0 + i]) }
+    }
+    << SsmSlotSnapshot{conv: ~c, state: ~s}
+}
+
+fn kv_restore_ssm_slot(kv $&PagedKvCache, slot int, snap &SsmSlotSnapshot) {
+    if kv.ssm_conv_stride > 0 {
+        c_per_slot := kv.n_layers * kv.ssm_conv_stride
+        c0 := slot * c_per_slot
+        for i in 0:c_per_slot { kv.ssm_conv_state[c0 + i] = snap.conv[i] }
+    }
+    if kv.ssm_state_stride > 0 {
+        s_per_slot := kv.n_layers * kv.ssm_state_stride
+        s0 := slot * s_per_slot
+        for i in 0:s_per_slot { kv.ssm_state[s0 + i] = snap.state[i] }
     }
 }
 
@@ -4534,18 +4581,52 @@ fn sample_token_at(logits $&[]f32, log_off int, n int, history &[]int, temp_mill
     }
     if top_p_milli > 0 && top_p_milli < 1000 && sum_p > 0.0 {
         if k == n {
-            // Ensure descending order when evaluating nucleus over the full vocabulary.
-            for i in 1:k {
-                kv := probs[i]
-                ki := top_idx[i]
-                $j := i - 1
-                while j >= 0 && probs[j] < kv {
-                    probs[j + 1] = probs[j]
-                    top_idx[j + 1] = top_idx[j]
-                    j -= 1
+            // In-place O(V log V) min-heap heapsort sorting descending by probs[i].
+            $start := (k / 2) - 1
+            while start >= 0 {
+                $root := start
+                while root * 2 + 1 < k {
+                    $child := root * 2 + 1
+                    if child + 1 < k && probs[child] > probs[child + 1] {
+                        child = child + 1
+                    }
+                    if probs[root] > probs[child] {
+                        tp := probs[root]
+                        probs[root] = probs[child]
+                        probs[child] = tp
+                        ti := top_idx[root]
+                        top_idx[root] = top_idx[child]
+                        top_idx[child] = ti
+                        root = child
+                    } else { <- }
                 }
-                probs[j + 1] = kv
-                top_idx[j + 1] = ki
+                start -= 1
+            }
+            $end := k - 1
+            while end > 0 {
+                tp := probs[0]
+                probs[0] = probs[end]
+                probs[end] = tp
+                ti := top_idx[0]
+                top_idx[0] = top_idx[end]
+                top_idx[end] = ti
+                end -= 1
+                $root := 0
+                while root * 2 + 1 <= end {
+                    $child := root * 2 + 1
+                    if child + 1 <= end && probs[child] > probs[child + 1] {
+                        child = child + 1
+                    }
+                    if probs[root] > probs[child] {
+                        tp2 := probs[root]
+                        probs[root] = probs[child]
+                        probs[child] = tp2
+                        ti2 := top_idx[root]
+                        top_idx[root] = top_idx[child]
+                        top_idx[child] = ti2
+                        root = child
+                    } else { <- }
+                }
             }
         }
         p_cut := f64(top_p_milli) / 1000.0
@@ -5103,7 +5184,9 @@ fn forward_token_hidden(m &Model, kv $&PagedKvCache,
     eps := cfg.rms_eps
     use_q4 := m.is_q4
     use_q8 := m.is_q8
-    $wo_cols := dim
+    $q_dim := cfg.q_dim
+    if q_dim <= 0 { q_dim = dim }
+    $wo_cols := q_dim
     $scale_d := head_dim
     if m.is_mla {
         wo_cols = n_heads * cfg.v_head_dim
@@ -5132,16 +5215,16 @@ fn forward_token_hidden(m &Model, kv $&PagedKvCache,
             _ := forward_mla_qkv_row(m, l, xb, 0, q, 0, k, 0, v, 0, pos, true, use_q8_act, xq, xs) >>>
         } else {
             if (use_q4 || use_q8) && use_q8_act { quantize_q8_0(xb, xq, xs, dim) }
-            _ := matvec_dispatch(m, use_q4, use_q8, m.layers_p4, use_q8_act, q, xb, xq, xs, m.wq_off[l], dim, dim) >>>
+            _ := matvec_dispatch(m, use_q4, use_q8, m.layers_p4, use_q8_act, q, xb, xq, xs, m.wq_off[l], q_dim, dim) >>>
             _ := matvec_dispatch(m, use_q4, use_q8, m.layers_p4, use_q8_act, k, xb, xq, xs, m.wk_off[l], kv_dim, dim) >>>
             _ := matvec_dispatch(m, use_q4, use_q8, m.layers_p4, use_q8_act, v, xb, xq, xs, m.wv_off[l], kv_dim, dim) >>>
             if m.lora.active {
-                apply_lora_rows(q, xb, 0, 0, 1, dim, dim, &m.lora.q[l])
+                apply_lora_rows(q, xb, 0, 0, 1, q_dim, dim, &m.lora.q[l])
                 apply_lora_rows(k, xb, 0, 0, 1, kv_dim, dim, &m.lora.k[l])
                 apply_lora_rows(v, xb, 0, 0, 1, kv_dim, dim, &m.lora.v[l])
             }
             if m.has_qkv_bias {
-                vadd_inplace(q, &m.bq[l], dim)
+                vadd_inplace(q, &m.bq[l], q_dim)
                 vadd_inplace(k, &m.bk[l], kv_dim)
                 vadd_inplace(v, &m.bv[l], kv_dim)
             }
@@ -5296,9 +5379,11 @@ fn forward_rows(m &Model, kv $&PagedKvCache, rows &[]ForwardRow, m_cnt int,
     half := cfg.rope_dim / 2
     use_q4 := m.is_q4
     use_q8 := m.is_q8
-    $wo_cols := dim
+    $q_dim := cfg.q_dim
+    if q_dim <= 0 { q_dim = dim }
+    $wo_cols := q_dim
     $scale_d := head_dim
-    $q_row_stride := dim
+    $q_row_stride := q_dim
     if m.is_mla {
         wo_cols = n_heads * cfg.v_head_dim
         scale_d = cfg.qk_nope_head_dim + cfg.qk_rope_head_dim
@@ -5338,22 +5423,22 @@ fn forward_rows(m &Model, kv $&PagedKvCache, rows &[]ForwardRow, m_cnt int,
         } else {
             if (use_q4 || use_q8) && use_q8_act { quantize_q8_0(xb, xq, xs, m_cnt * dim) }
             if all_queries {
-                _ := matmat_dispatch(m, use_q4, use_q8, m.layers_p4, use_q8_act, q, xb, xq, xs, m.wq_off[l], m_cnt, dim, dim) >>>
+                _ := matmat_dispatch(m, use_q4, use_q8, m.layers_p4, use_q8_act, q, xb, xq, xs, m.wq_off[l], m_cnt, q_dim, dim) >>>
             }
             _ := matmat_dispatch(m, use_q4, use_q8, m.layers_p4, use_q8_act, k, xb, xq, xs, m.wk_off[l], m_cnt, kv_dim, dim) >>>
             _ := matmat_dispatch(m, use_q4, use_q8, m.layers_p4, use_q8_act, v, xb, xq, xs, m.wv_off[l], m_cnt, kv_dim, dim) >>>
             if m.lora.active {
-                if all_queries { apply_lora_rows(q, xb, 0, 0, m_cnt, dim, dim, &m.lora.q[l]) }
+                if all_queries { apply_lora_rows(q, xb, 0, 0, m_cnt, q_dim, dim, &m.lora.q[l]) }
                 apply_lora_rows(k, xb, 0, 0, m_cnt, kv_dim, dim, &m.lora.k[l])
                 apply_lora_rows(v, xb, 0, 0, m_cnt, kv_dim, dim, &m.lora.v[l])
             }
 
             for t in 0:m_cnt {
-                q_base := t * dim
+                q_base := t * q_dim
                 kv_base := t * kv_dim
                 if m.has_qkv_bias {
                     if all_queries {
-                        axpy_offset(q, q_base, &m.bq[l], 0, one_f32, dim)
+                        axpy_offset(q, q_base, &m.bq[l], 0, one_f32, q_dim)
                     }
                     axpy_offset(k, kv_base, &m.bk[l], 0, one_f32, kv_dim)
                     axpy_offset(v, kv_base, &m.bv[l], 0, one_f32, kv_dim)
@@ -5397,10 +5482,10 @@ fn forward_rows(m &Model, kv $&PagedKvCache, rows &[]ForwardRow, m_cnt int,
                 _ := forward_mla_compute_q_row(m, l, &x_last, q, 0, rows[output_start].pos, use_q8_act, xq, xs) >>>
             } else {
                 if (use_q4 || use_q8) && use_q8_act { quantize_q8_0(xb, xq, xs, dim) }
-                _ := matmat_dispatch(m, use_q4, use_q8, m.layers_p4, use_q8_act, q, xb, xq, xs, m.wq_off[l], 1, dim, dim) >>>
-                if m.lora.active { apply_lora_rows(q, xb, 0, 0, 1, dim, dim, &m.lora.q[l]) }
+                _ := matmat_dispatch(m, use_q4, use_q8, m.layers_p4, use_q8_act, q, xb, xq, xs, m.wq_off[l], 1, q_dim, dim) >>>
+                if m.lora.active { apply_lora_rows(q, xb, 0, 0, 1, q_dim, dim, &m.lora.q[l]) }
                 if m.has_qkv_bias {
-                    axpy_offset(q, 0, &m.bq[l], 0, one_f32, dim)
+                    axpy_offset(q, 0, &m.bq[l], 0, one_f32, q_dim)
                 }
                 if m.has_qk_norm {
                     apply_head_rmsnorm(q, 0, n_heads, head_dim, &m.q_norms[l], cfg.rms_eps)
@@ -8589,7 +8674,7 @@ fn run_serve_scheduler(req_ch chan ServeRequest, model &Model, model_id &string,
                        slogits $&[]f32, sxq $&[]i8, sxs $&[]f32,
                        top_p_milli int, min_p_milli int, repeat_penalty_milli int,
                        presence_penalty_milli int, frequency_penalty_milli int,
-                       seed int, ignore_eos bool) {
+                       seed int, ignore_eos bool, img_pol &vision.ImageLoadPolicy) {
     active_limit := kv.max_slots
     tmpl_kind := model.chat_template_kind
     vocab := model.cfg.vocab_size
@@ -8828,7 +8913,7 @@ fn run_serve_scheduler(req_ch chan ServeRequest, model &Model, model_id &string,
                         req.reply <- ServeResponse{status: 400, body: json_error_body("vision requests require --mmproj"), is_stream: false, content_type: ""}
                         ->
                     }
-                    req_img_list = vision.encode_spec_list(&model.vision, &parsed.images) >>> (err) {
+                    req_img_list = vision.encode_spec_list_with_policy(&model.vision, &parsed.images, img_pol) >>> (err) {
                         req.reply <- ServeResponse{status: 400, body: json_error_body(err.msg()), is_stream: false, content_type: ""}
                         ->
                     }
@@ -10743,8 +10828,10 @@ fn run_train_distill(m &Model, kv $&PagedKvCache,
     $trow_cache := []ForwardRow{}
     for _ in 0:PREFILL_CHUNK { trow_cache.push(ForwardRow{slot: 0, pos: 0, kv_offset: 0, table_offset: 0}) }
     $tsx := alloc_zeros(PREFILL_CHUNK * teacher.cfg.dim)
-    $tsxb := alloc_zeros(PREFILL_CHUNK * max_kv_buf_dim(&teacher.cfg))
-    if tsxb.len < PREFILL_CHUNK * teacher.cfg.dim { tsxb = alloc_zeros(PREFILL_CHUNK * teacher.cfg.dim) }
+    $tsxb_w := max_kv_buf_dim(&teacher.cfg)
+    if max_q_buf_dim(&teacher.cfg) > tsxb_w { tsxb_w = max_q_buf_dim(&teacher.cfg) }
+    if teacher.cfg.dim > tsxb_w { tsxb_w = teacher.cfg.dim }
+    $tsxb := alloc_zeros(PREFILL_CHUNK * tsxb_w)
     $tsxb2 := alloc_zeros(PREFILL_CHUNK * teacher.cfg.dim)
     $tsq := alloc_zeros(PREFILL_CHUNK * max_q_buf_dim(&teacher.cfg))
     $tsk := alloc_zeros(PREFILL_CHUNK * max_kv_buf_dim(&teacher.cfg))
@@ -11186,6 +11273,7 @@ fn run_speculative_generation(m &Model, kv $&PagedKvCache, row_cache $&[]Forward
                     // 1. Draft k tokens
                     $cands := []int{}
                     $d_probs := [][]f64{}
+                    $d_ssm_snaps := []SsmSlotSnapshot{}
                     $d_cur := cur_tok
                     $d_hist := spec_copy_ints(&history)
                     for step in 0:k {
@@ -11193,6 +11281,9 @@ fn run_speculative_generation(m &Model, kv $&PagedKvCache, row_cache $&[]Forward
                             kv_free_slot(kv, 0)
                             kv_free_slot(dkv, 0)
                             >> err
+                        }
+                        if d.is_mamba {
+                            d_ssm_snaps.push(kv_snapshot_ssm_slot(dkv, 0))
                         }
                         $ct := 0
                         if temp_milli > 0 {
@@ -11210,6 +11301,10 @@ fn run_speculative_generation(m &Model, kv $&PagedKvCache, row_cache $&[]Forward
 
                     // 2. Target parallel verification over [cur_tok, cands...]
                     vcnt := k + 1
+                    $t_ssm_pre := SsmSlotSnapshot{conv: []f32{}, state: []f32{}}
+                    if m.is_mamba {
+                        t_ssm_pre = kv_snapshot_ssm_slot(kv, 0)
+                    }
                     _ := load_embed_row(m, cur_tok, sx, 0) >>>
                     row_cache[0] = prepare_forward_row(kv, 0, pos) >>> (err) {
                         kv_free_slot(kv, 0)
@@ -11321,15 +11416,35 @@ fn run_speculative_generation(m &Model, kv $&PagedKvCache, row_cache $&[]Forward
                         }
                     }
 
-                    // 5. Synchronize target & draft KV caches to new_pos = pos + accepted + 1
+                    // 5. Synchronize target & draft KV (and Mamba SSM) caches to new_pos = pos + accepted + 1
                     new_pos := pos + accepted + 1
                     if new_pos < pos + vcnt {
-                        kv_truncate_slot(kv, 0, new_pos)
+                        if m.is_mamba {
+                            kv_truncate_slot(kv, 0, pos)
+                            kv_restore_ssm_slot(kv, 0, &t_ssm_pre)
+                            _ := forward_token(m, kv, sx, sxb, sxb2, sq, sk, sv, shb, shb2, slogits, sxq, sxs, 0, cur_tok, pos, true) >>> (err) {
+                                kv_free_slot(kv, 0)
+                                kv_free_slot(dkv, 0)
+                                >> err
+                            }
+                            for rj in 0:accepted {
+                                _ := forward_token(m, kv, sx, sxb, sxb2, sq, sk, sv, shb, shb2, slogits, sxq, sxs, 0, cands[rj], pos + 1 + rj, true) >>> (err) {
+                                    kv_free_slot(kv, 0)
+                                    kv_free_slot(dkv, 0)
+                                    >> err
+                                }
+                            }
+                        } else {
+                            kv_truncate_slot(kv, 0, new_pos)
+                        }
                     }
                     if !stopped {
                         if accepted < k {
                             if new_pos < pos + k {
                                 kv_truncate_slot(dkv, 0, new_pos)
+                            }
+                            if d.is_mamba {
+                                kv_restore_ssm_slot(dkv, 0, &d_ssm_snaps[accepted])
                             }
                         } else {
                             // Draft has processed pos..pos+k-1; ingest cands[k-1] at pos+k so dkv matches pos+k+1
@@ -11354,6 +11469,16 @@ fn run_speculative_generation(m &Model, kv $&PagedKvCache, row_cache $&[]Forward
         drafted: spec_drafted,
         accepted: spec_accepted
     }
+}
+
+fn model_has_kquant(m &Model) bool {
+    for i in 0:m.compact_weights.kinds.len {
+        k := m.compact_weights.kinds[i]
+        if k == COMPACT_Q4_K || k == COMPACT_Q5_K || k == COMPACT_Q6_K {
+            << true
+        }
+    }
+    << false
 }
 
 fn main() int {
@@ -11406,6 +11531,10 @@ fn main() int {
     $qtype_arg := "q4_0"
     $mmproj_arg := ""
     $image_args := []string{}
+    $allow_private_img_urls := false
+    $block_private_img_urls := false
+    $disable_remote_img_urls := false
+    $force_f32_act := false
     $ai := 1
     while ai < raw_args.len {
         arg := raw_args[ai]
@@ -11481,6 +11610,18 @@ fn main() int {
             ai += 1
         } else if arg == "--q8k-act" {
             use_q8k_act = true
+            ai += 1
+        } else if arg == "--f32-act" {
+            force_f32_act = true
+            ai += 1
+        } else if arg == "--allow-private-image-urls" {
+            allow_private_img_urls = true
+            ai += 1
+        } else if arg == "--block-private-image-urls" {
+            block_private_img_urls = true
+            ai += 1
+        } else if arg == "--disable-remote-image-urls" {
+            disable_remote_img_urls = true
             ai += 1
         } else if arg == "--threads" && ai + 1 < raw_args.len {
             ts := raw_args[ai + 1]
@@ -11718,11 +11859,12 @@ fn main() int {
         eprintln("load error: " + err.msg())
         << 1
     }
-    model.use_q8k_act = use_q8k_act
     if threads_arg > 1 {
         model.pool = sync_pool.new_thread_pool(threads_arg)
         model.n_threads = model.pool.num_threads()
     }
+    $auto_q8k := threads_arg > 1 && mode != "verify" && mode != "verify-f32act" && mode != "bench-f32act" && model_has_kquant(&model)
+    model.use_q8k_act = (!force_f32_act) && (use_q8k_act || auto_q8k)
     if mmproj_arg.len > 0 {
         ve := vision.load_mmproj(mmproj_arg, model.cfg.dim) >>> (err) {
             eprintln("mmproj error: " + err.msg())
@@ -11760,8 +11902,10 @@ fn main() int {
         row_cache.push(ForwardRow{slot: 0, pos: 0, kv_offset: 0, table_offset: 0})
     }
     $sx := alloc_zeros(batch_cap * model.cfg.dim)
-    $sxb := alloc_zeros(batch_cap * max_kv_buf_dim(&model.cfg))
-    if sxb.len < batch_cap * model.cfg.dim { sxb = alloc_zeros(batch_cap * model.cfg.dim) }
+    $sxb_w := max_kv_buf_dim(&model.cfg)
+    if max_q_buf_dim(&model.cfg) > sxb_w { sxb_w = max_q_buf_dim(&model.cfg) }
+    if model.cfg.dim > sxb_w { sxb_w = model.cfg.dim }
+    $sxb := alloc_zeros(batch_cap * sxb_w)
     $sxb2 := alloc_zeros(batch_cap * model.cfg.dim)
     $sq := alloc_zeros(batch_cap * max_q_buf_dim(&model.cfg))
     $sk := alloc_zeros(batch_cap * max_kv_buf_dim(&model.cfg))
@@ -12255,8 +12399,10 @@ fn main() int {
                 drow_cache.push(ForwardRow{slot: 0, pos: 0, kv_offset: 0, table_offset: 0})
             }
             $dx := alloc_zeros(PREFILL_CHUNK * draft.cfg.dim)
-            $dxb := alloc_zeros(PREFILL_CHUNK * max_kv_buf_dim(&draft.cfg))
-            if dxb.len < PREFILL_CHUNK * draft.cfg.dim { dxb = alloc_zeros(PREFILL_CHUNK * draft.cfg.dim) }
+            $dxb_w := max_kv_buf_dim(&draft.cfg)
+            if max_q_buf_dim(&draft.cfg) > dxb_w { dxb_w = max_q_buf_dim(&draft.cfg) }
+            if draft.cfg.dim > dxb_w { dxb_w = draft.cfg.dim }
+            $dxb := alloc_zeros(PREFILL_CHUNK * dxb_w)
             $dxb2 := alloc_zeros(PREFILL_CHUNK * draft.cfg.dim)
             $dq := alloc_zeros(PREFILL_CHUNK * max_q_buf_dim(&draft.cfg))
             $dk := alloc_zeros(PREFILL_CHUNK * max_kv_buf_dim(&draft.cfg))
@@ -12378,6 +12524,8 @@ fn main() int {
         }
         bound_addr := srv.addr()
         println("serving:http://" + bound_addr)
+        bound_is_loopback := gguf_starts_with(&bound_addr, "127.") || gguf_starts_with(&bound_addr, "localhost:") || gguf_starts_with(&bound_addr, "[::1]:")
+        img_pol := vision.serve_image_policy(bound_is_loopback && !block_private_img_urls, allow_private_img_urls && !block_private_img_urls, !disable_remote_img_urls)
         req_ch := chan ServeRequest{cap: 16}
         xu serve_http_loop(srv, req_ch, api_key)
         run_serve_scheduler(req_ch, &model, &model_id, $&kv, $&row_cache,
@@ -12385,7 +12533,7 @@ fn main() int {
                             $&shb, $&shb2, $&slogits, $&sxq, $&sxs,
                             top_p_milli, min_p_milli, repeat_penalty_milli,
                             presence_penalty_milli, frequency_penalty_milli,
-                            seed, ignore_eos)
+                            seed, ignore_eos, &img_pol)
     }
 
     eprintln("unknown mode: " + mode)

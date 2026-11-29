@@ -42,6 +42,7 @@ pub struct GbnfGrammar {
     pub max_work int
     pub max_depth int
     pub strict_limits bool
+    pub grammar_hash int
 }
 
 pub struct GbnfFrame {
@@ -98,7 +99,8 @@ struct TrieBuildNode {
 pub fn empty_grammar() GbnfGrammar {
     << GbnfGrammar{
         active: false, rules: []GbnfRule{}, root_idx: 0,
-        max_branches: 64, max_work: 512, max_depth: 48, strict_limits: false
+        max_branches: 64, max_work: 512, max_depth: 48, strict_limits: false,
+        grammar_hash: 0
     }
 }
 
@@ -328,7 +330,8 @@ pub fn copy_grammar(g &GbnfGrammar) GbnfGrammar {
     << GbnfGrammar{
         active: g.active, rules: rs, root_idx: g.root_idx,
         max_branches: g.max_branches, max_work: g.max_work,
-        max_depth: g.max_depth, strict_limits: g.strict_limits
+        max_depth: g.max_depth, strict_limits: g.strict_limits,
+        grammar_hash: g.grammar_hash
     }
 }
 
@@ -592,6 +595,47 @@ fn gbnf_strip_comments(raw &string) string {
     << out
 }
 
+fn fnv_mix_int(h int, v int) int {
+    << ((h ^ v) * 1099511628211) & 0x7fffffffffffffff
+}
+
+fn fnv_mix_str(h int, s &string) int {
+    $x := fnv_mix_int(h, s.len)
+    for i in 0:s.len {
+        x = fnv_mix_int(x, (*s)[i] & 255)
+    }
+    << x
+}
+
+fn compute_grammar_hash(rules &[]GbnfRule, root_idx int) int {
+    $h := fnv_mix_int(2166136261, root_idx)
+    h = fnv_mix_int(h, rules.len)
+    for ri in 0:rules.len {
+        r := &rules[ri]
+        h = fnv_mix_str(h, &r.name)
+        h = fnv_mix_int(h, r.alts.len)
+        for ai in 0:r.alts.len {
+            alt := &r.alts[ai]
+            h = fnv_mix_int(h, alt.elems.len)
+            for ei in 0:alt.elems.len {
+                el := &alt.elems[ei]
+                h = fnv_mix_int(h, el.kind)
+                h = fnv_mix_str(h, &el.lit)
+                $neg := 0
+                if el.negated { neg = 1 }
+                h = fnv_mix_int(h, neg)
+                h = fnv_mix_int(h, el.ref_idx)
+                h = fnv_mix_int(h, el.lo.len)
+                for ci in 0:el.lo.len {
+                    h = fnv_mix_int(h, el.lo[ci])
+                    h = fnv_mix_int(h, el.hi[ci])
+                }
+            }
+        }
+    }
+    << h
+}
+
 pub fn compile_with_limits(raw &string, lim GbnfLimits) GbnfGrammar {
     clean := gbnf_strip_comments(raw)
     lines := split_lines_trim(&clean)
@@ -638,9 +682,11 @@ pub fn compile_with_limits(raw &string, lim GbnfLimits) GbnfGrammar {
     if mb <= 0 { mb = 64 }
     if mw <= 0 { mw = 512 }
     if md <= 0 { md = 48 }
+    gh := compute_grammar_hash(&rules, root_idx)
     << GbnfGrammar{
         active: true, rules: rules, root_idx: root_idx,
-        max_branches: mb, max_work: mw, max_depth: md, strict_limits: lim.strict
+        max_branches: mb, max_work: mw, max_depth: md, strict_limits: lim.strict,
+        grammar_hash: gh
     }
 }
 
@@ -986,7 +1032,7 @@ pub fn apply_logit_mask_cached(logits $&[]f32, off int, vidx &VocabIndex, g &Gbn
     if !g.active { << }
     vocab := vidx.vocab_size
     if vocab <= 0 { << }
-    fp := str(vocab) + "|" + str(g.rules.len) + "|" + state_fingerprint(st)
+    fp := str(vocab) + "|" + str(g.grammar_hash) + "|" + str(g.rules.len) + "|" + state_fingerprint(st)
     if cache.key_idx.has(fp) {
         idx := cache.key_idx[fp]
         if idx >= 0 && idx < cache.masks.len {

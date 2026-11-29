@@ -966,7 +966,133 @@ fn decode_image_bytes(raw &string, target_c int, target_h int, target_w int) []f
     >> errors.new("image: unsupported format (expected PNG, JPEG, PPM P6/P3, uncompressed 24-bit BMP, data: URI, http(s):// URL, or rgb:)")
 }
 
-fn load_image_rgb_chw(spec &string, cfg &VisionConfig) []f32 {
+pub struct ImageLoadPolicy {
+    pub allow_local bool
+    pub allow_remote bool
+    pub allow_loopback bool
+    pub allow_private bool
+}
+
+pub fn cli_image_policy() ImageLoadPolicy {
+    << ImageLoadPolicy{allow_local: true, allow_remote: true, allow_loopback: true, allow_private: true}
+}
+
+pub fn serve_image_policy(allow_loopback bool, allow_private bool, allow_remote bool) ImageLoadPolicy {
+    << ImageLoadPolicy{allow_local: false, allow_remote: allow_remote, allow_loopback: allow_loopback, allow_private: allow_private}
+}
+
+fn ascii_lower_str(s &string) string {
+    $out := ""
+    for i in 0:s.len {
+        $ch := (*s)[i] & 255
+        if ch >= 65 && ch <= 90 { ch = ch + 32 }
+        out.push_byte(ch)
+    }
+    << out
+}
+
+fn extract_url_host(spec &string) string {
+    $start := 0
+    if starts_with(spec, "http://") { start = 7 }
+    else if starts_with(spec, "https://") { start = 8 }
+    $auth_end := spec.len
+    for i in start:spec.len {
+        b := (*spec)[i] & 255
+        if b == 47 || b == 63 || b == 35 {
+            auth_end = i
+            <-
+        }
+    }
+    $host_start := start
+    for i in start:auth_end {
+        if ((*spec)[i] & 255) == 64 {
+            host_start = i + 1
+        }
+    }
+    if host_start >= auth_end { << "" }
+    auth := (*spec)[host_start:auth_end]
+    if auth.len > 0 && (auth[0] & 255) == 91 {
+        $cb := -1
+        for i in 1:auth.len {
+            if (auth[i] & 255) == 93 {
+                cb = i
+                <-
+            }
+        }
+        if cb > 1 { << ascii_lower_str(&auth[1:cb]) }
+        << ""
+    }
+    $colon := -1
+    for i in 0:auth.len {
+        if (auth[i] & 255) == 58 {
+            colon = i
+            <-
+        }
+    }
+    if colon >= 0 { << ascii_lower_str(&auth[0:colon]) }
+    << ascii_lower_str(&auth)
+}
+
+fn parse_ipv4_octets(host &string) []int {
+    $octs := []int{}
+    $cur := 0
+    $digits := 0
+    for i in 0:(host.len + 1) {
+        if i == host.len || ((*host)[i] & 255) == 46 {
+            if digits == 0 || cur < 0 || cur > 255 { << []int{} }
+            octs.push(cur)
+            cur = 0
+            digits = 0
+        } else {
+            ch := (*host)[i] & 255
+            if ch < 48 || ch > 57 { << []int{} }
+            cur = cur * 10 + (ch - 48)
+            digits += 1
+            if digits > 3 { << []int{} }
+        }
+    }
+    if octs.len != 4 { << []int{} }
+    << octs
+}
+
+fn is_loopback_host(host &string) bool {
+    if host.len == 0 { << false }
+    if *host == "localhost" || *host == "::1" || *host == "0:0:0:0:0:0:0:1" { << true }
+    if starts_with(host, "::ffff:") {
+        sub := (*host)[7:host.len]
+        << is_loopback_host(&sub)
+    }
+    octs := parse_ipv4_octets(host)
+    if octs.len == 4 {
+        << octs[0] == 127
+    }
+    << false
+}
+
+fn is_private_or_metadata_host(host &string) bool {
+    if host.len == 0 { << true }
+    if *host == "metadata" || *host == "metadata.google.internal" || *host == "instance-data" { << true }
+    if starts_with(host, "::ffff:") {
+        sub := (*host)[7:host.len]
+        << is_private_or_metadata_host(&sub)
+    }
+    if *host == "::" || starts_with(host, "fe80:") || starts_with(host, "fc") || starts_with(host, "fd") {
+        << true
+    }
+    octs := parse_ipv4_octets(host)
+    if octs.len == 4 {
+        a := octs[0]
+        b := octs[1]
+        if a == 0 || a == 10 { << true }
+        if a == 169 && b == 254 { << true }
+        if a == 192 && b == 168 { << true }
+        if a == 172 && b >= 16 && b <= 31 { << true }
+        if a == 100 && b >= 64 && b <= 127 { << true }
+    }
+    << false
+}
+
+pub fn load_image_rgb_chw_with_policy(spec &string, cfg &VisionConfig, pol &ImageLoadPolicy) []f32 {
     target_c := cfg.in_channels
     target_h := cfg.image_size
     target_w := cfg.image_size
@@ -1008,6 +1134,22 @@ fn load_image_rgb_chw(spec &string, cfg &VisionConfig) []f32 {
         decoded := base64.decode_string(b64) >>>
         chw = decode_image_bytes(&decoded, target_c, target_h, target_w) >>>
     } else if starts_with(spec, "http://") || starts_with(spec, "https://") {
+        if !pol.allow_remote {
+            >> errors.new("remote image URLs are disabled by server policy: " + (*spec))
+        }
+        host := extract_url_host(spec)
+        if host.len == 0 {
+            >> errors.new("image URL missing valid host: " + (*spec))
+        }
+        if is_loopback_host(&host) {
+            if !pol.allow_loopback {
+                >> errors.new("image URL blocked by SSRF policy: " + (*spec))
+            }
+        } else if is_private_or_metadata_host(&host) {
+            if !pol.allow_private {
+                >> errors.new("image URL blocked by SSRF policy: " + (*spec))
+            }
+        }
         $hc := http.new_client()
         resp := hc.get((*spec) + "") >>>
         if resp.status_code != 200 {
@@ -1016,11 +1158,19 @@ fn load_image_rgb_chw(spec &string, cfg &VisionConfig) []f32 {
         body := resp.body()
         chw = decode_image_bytes(&body, target_c, target_h, target_w) >>>
     } else {
+        if !pol.allow_local {
+            >> errors.new("local image paths are disabled over HTTP")
+        }
         bytes := os.read((*spec) + "") >>>
         chw = decode_image_bytes(&bytes, target_c, target_h, target_w) >>>
     }
     normalize_chw_inplace($&chw, target_c, target_h * target_w, &cfg.image_mean, &cfg.image_std)
     << chw
+}
+
+fn load_image_rgb_chw(spec &string, cfg &VisionConfig) []f32 {
+    pol := cli_image_policy()
+    << load_image_rgb_chw_with_policy(spec, cfg, &pol) >>>
 }
 
 fn vision_layernorm_rows(out $&[]f32, x &[]f32, w &[]f32, b &[]f32, rows int, dim int, eps f64) {
@@ -1122,16 +1272,21 @@ pub fn encode_image(ve &VisionEncoder, img_chw &[]f32) []f32 {
     << out
 }
 
-pub fn encode_spec_list(ve &VisionEncoder, specs &[]string) [][]f32 {
+pub fn encode_spec_list_with_policy(ve &VisionEncoder, specs &[]string, pol &ImageLoadPolicy) [][]f32 {
     if !ve.active { >> errors.new("vision encoder not loaded (pass --mmproj)") }
     $out := [][]f32{}
     out.reserve(specs.len)
     for i in 0:specs.len {
-        img := load_image_rgb_chw(&specs[i], &ve.cfg) >>>
+        img := load_image_rgb_chw_with_policy(&specs[i], &ve.cfg, pol) >>>
         emb := encode_image(ve, &img)
         out.push(~emb)
     }
     << out
+}
+
+pub fn encode_spec_list(ve &VisionEncoder, specs &[]string) [][]f32 {
+    pol := cli_image_policy()
+    << encode_spec_list_with_policy(ve, specs, &pol) >>>
 }
 
 pub fn encode_specs(ve &VisionEncoder, specs &[]string) []f32 {
