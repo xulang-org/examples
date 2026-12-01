@@ -1,11 +1,11 @@
 # XACP protocol specification
 
 This is the authoritative specification of the implemented Xu Agent Control
-Protocol (XACP), based on source and smoke-test contracts present on 2026-10-28.
-The design documents from that date explain individual changes; their old status
-notes and descriptions of earlier behavior are superseded here. Where they
-differ, this document follows the code. Behavior without an implementation
-contract is **unspecified**.
+Protocol (XACP), updated against source and smoke-test contracts on 2026-12-01.
+Earlier design documents explain individual changes; their old status notes and
+descriptions of earlier behavior are superseded here. Where they differ, this
+document follows the code. Behavior without an implementation contract is
+**unspecified**.
 
 ## 1. Scope and entry points
 
@@ -45,6 +45,14 @@ one response per request. Input EOF between frames closes the client connection
 without waiting for server EOF. It synthesizes neither hello nor token and has
 no application-level response deadline; an overall process/I/O timeout is the
 caller's responsibility.
+
+`xu xacp call [--token TOK] [--raw] [--timeout MS] [--save-png FILE] PORT OP [ARGS]`
+automates a single-request TCP session: it reads `XU_XACP_TOKEN` (or `--token`),
+negotiates `xacp.hello` (requesting `permissions: !i 31` when `--raw` is set),
+wraps `ARGS` preserving relative multi-line XUN indentation, enforces a bounded
+deadline (`XU_XACP_CALL_TIMEOUT_MS`, default 15000 ms, or `--timeout 1..600000`),
+parses the response with `#encoding/xun`, optionally decodes `inline_b64` PNG
+data to `FILE` (`--save-png`), and exits non-zero if `ok` is not `!b true`.
 
 Stdio reserves stdin for control and stdout for frames. Application/UI code must
 not also read stdin. Use stderr for business logs: output capture does not
@@ -116,9 +124,18 @@ If no id can be obtained, or failure is at framing/XUN-parse level, id is 0.
 Hello/idle expiry also uses 0. `error.code` is the machine-readable discriminator;
 exact diagnostic wording is unspecified except where fixed below. `msg` is
 optional, omitted when empty, path-filtered, and truncated to at most 256 bytes
-at a UTF-8 boundary **before** quoting. Escaping can make its serialized field
-longer. It is one physical line in double quotes, using XUN escapes such as
-`\"`, `\\`, `\n`, `\r`, `\t`, and `\xHH`.
+at a UTF-8 boundary **before** encoding.
+
+All response bodies conform strictly to **XUN v0.2.0-dev** and round-trip cleanly
+through `#encoding/xun`:
+- `!f` floats always contain a decimal point or exponent (e.g. `0.0`, `12.0`, `1280.0`).
+- Single-line printable UTF-8 scalars (no bytes `< 32`, `127`, or invalid UTF-8)
+  are double-quoted on one physical line, escaping only `\"` and `\\`.
+- Any scalar containing control bytes (including LF/CR/TAB) or invalid UTF-8
+  bytes (such as multi-line node text, XAR1 `ui.record.payload`, or raw
+  `proc.output.data`) is emitted on one physical line using XUN's built-in
+  `!b64 <base64>` tag. Empty strings/bytes remain `""`. Callers can decode both
+  forms with `xacp.decode_scalar(&doc, node)`.
 
 ## 3. Hello, permissions, and replay protection
 
@@ -259,8 +276,9 @@ The session closes; exclusive stdio exits nonzero (attached stdio reports 1 on
 `done`), while TCP drops only that peer and continues listening. Stderr contains
 `"xacp: write timed out after W ms"`, with the configured numeric value.
 
-POSIX stdio pipes and TCP sockets (including Windows Winsock) use non-consuming
-write readiness and writes of at most 512 bytes. TCP also bounds blocking sends
+POSIX stdio pipes use non-consuming write readiness and writes of at most 512
+bytes (matching minimum `PIPE_BUF`). TCP sockets (including Windows Winsock) use
+non-consuming write readiness with 16384-byte chunks and bound blocking sends
 with the remaining frame budget, clearing the socket timeout before input waits.
 The control transport must own writes to its descriptor. Windows pipe/console
 stdio has no non-consuming write-readiness probe: its write deadline is
@@ -315,17 +333,19 @@ Requires UI_READ. Arguments:
 | --- | --- | --- |
 | `win` | Optional `!i` >=0 | Omission selects registered Screen; a supplied value must match its positive window id. 0 yields `stale_window`. |
 | `include_hidden` | `!b`, false | Include invisible nodes. |
+| `node` | Optional `!i` 0..16777215 | Restrict output to the subtree rooted at this live node id (0 disables filtering; unknown positive id returns `adapter_error`). |
+| `focused_only` | `!b`, false | Include only nodes with `focused: !b true`. |
 | `start` | `!i`, 0 | Nonnegative index into filtered sequence. |
 | `max_table_rows` | `!i`, min(512, limit) | 1..`limits.max_table_rows` (default limit 10000); invalid bounds are schema errors, not clamped. |
 | `raw` | `!b`, false | True additionally requires RAW. |
 
-Nodes retain Screen enumeration order after hidden/deleted-node filtering.
-Page indexes do not renumber node ids. Full filtered enumeration is capped at
-512 before pagination; exceeding this produces `adapter_error`, not a silently
-truncated tree.
+Nodes retain Screen enumeration order after hidden/deleted-node and `node`/`focused_only`
+filtering. Page indexes do not renumber node ids. Full filtered enumeration is
+capped at 512 before pagination; exceeding this produces `adapter_error`, not a
+silently truncated tree.
 
-Data contains `redacted`, `win`, `generation`, `start`, `count`, `total`,
-`truncated: !b`, `next_start: !i`, and `nodes`. The page is
+Data contains `redacted`, `win`, `generation`, `revision`, `start`, `count`,
+`total`, `truncated: !b`, `next_start: !i`, and `nodes`. The page is
 `[start, start + count)`, where `count = min(max_table_rows, total - start)`;
 `next_start = start + count`, `truncated = next_start < total`. Continue with
 `start = next_start`; on the last page `next_start == total`. `start == total`
@@ -333,25 +353,25 @@ returns `nodes: []`; `start > total` is `adapter_error`. Response-budget overflo
 is `adapter_error`; reduce `max_table_rows`.
 
 Each node contains integer `id/kind/parent`, float `x/y/width/height`, boolean
-`visible/enabled/focusable/focused`, and quoted `text`. Use node ids within their
-Screen lifetime. `generation` is Screen identity, not a revision counter for
-every text/layout mutation. Restart at 0 if it changes between pages; unchanged
-generation also does not promise snapshot consistency. Atomic multi-page
-snapshots are unspecified.
+`visible/enabled/focusable/focused`, and strict-XUN `text` (quoted UTF-8 or
+`!b64`). Use node ids within their Screen lifetime. `generation` is Screen
+identity; `revision` increases monotonically on layout/paint mutations. Restart
+at 0 if `generation` changes between pages; unchanged generation/revision does
+not promise atomic multi-page snapshots.
 
 Default redaction empties secure/password/secret-input text and adds node
 `redacted: !b true`. Other text is path-filtered and truncated to 256 bytes at
 a UTF-8 boundary, with `text_truncated: !b true` when shortened. Root/data
-`redacted` means the policy was applied, even if no secret existed. RAW disables
-serializer secret-text suppression and truncation, but path filtering remains.
-The underlying Screen enumerator already suppresses password-editor text even
-for RAW; RAW cannot restore it. No window title is emitted, including in RAW.
+`redacted` means the policy was applied, even if no secret existed. `Screen.xacp_tree`
+carries node text into the serializer so `RAW` (`raw: !b true` with `PERM_UI_RAW`)
+disables secret-text suppression and truncation while keeping path filtering;
+no window title is emitted, including in RAW.
 
 Tree text, hello nonce echo, and error messages use a path-token filter:
-recognized absolute POSIX/drive/UNC paths and `$HOME` tokens become `<path>`.
-Relative paths and URI slashes remain ordinary text. This is the implemented
-filter, not a guarantee of detecting every path representation. It is not
-applied to `proc.output` bytes.
+recognized absolute POSIX/drive/UNC paths, `$HOME`, `~/`, and `file://` URIs
+become `<path>`. Relative paths and non-file URI slashes remain ordinary text.
+This is the implemented filter, not a guarantee of detecting every path
+representation. It is not applied to `proc.output` bytes.
 
 ## 7. Screenshots, mutations, and recording
 
@@ -416,12 +436,12 @@ Both keep the session and consume the id.
 
 Both require UI_MUTATE and matching positive `win: !i`. `ui.act` additionally
 requires `node: !i` and string `act`: `focus`, `click`, `set_text`, or
-`set_checked`. `set_text` requires nonempty string `text` (<=65536 bytes);
-`set_checked` requires `checked: !b`. Those fields are invalid on other actions.
-Schema permits node 0, but execution requires a positive live node. Invalid or
-unsupported targets are `adapter_error`. Click sends normal pointer down/up at
-a button's center; `set_checked` changes a button's selected state, not an
-arbitrary widget property.
+`set_checked`. `set_text` requires string `text` (0..65536 bytes; empty string
+`""` is allowed to clear input fields); `set_checked` requires `checked: !b`.
+Those fields are invalid on other actions. Schema permits node 0, but execution
+requires a positive live node. Invalid or unsupported targets are `adapter_error`.
+Click sends normal pointer down/up at a clickable widget's center; `set_checked`
+changes button/checkbox/switch/radio state.
 
 `ui.input` requires a `steps` list (at most 64 by default); empty is valid.
 Each step requires `ev`: `pointer_down`, `pointer_up`, `pointer_move`,
@@ -450,28 +470,29 @@ Optional arguments (unknown fields or wrong types/bounds are `schema_error`):
 | `duration_ms: !i` | 0 | 0..`limits.request_timeout_ms - 1`; 0 takes one immediate sample, positive values bound the sampling window |
 
 A matching registered Screen starts a recorder with an in-memory bounded
-`StreamWriter`, samples synchronously, and finishes it within this request.
-Between samples it sleeps for up to 10 ms, stopping at the duration or
-record/byte budget. Request queue time reduces the available window. Each success contains
-`mode`, `records: !i`, `bytes: !i`, `truncated: !b`, and `payload` (a quoted XAR1
-string). `truncated` means the byte or record budget was exhausted; expiry of
-the requested sampling duration alone is normal completion. Only complete
-records are returned. The effective byte budget is at most
-`(limits.max_frame_bytes - 256) / 2` to reserve envelope and string-escape space;
-the exact serialized response is checked against the frame limit as well.
-If the first record cannot fit, or a sink/snapshot fails, the recorder is
-aborted and the request returns `adapter_error`. A later record that cannot
-fit returns the completed prefix with `truncated=true`. The response uses the
-normal `XU_XACP_WRITE_TIMEOUT_MS` frame write deadline.
+`StreamWriter`. Over the attached `poll()` loop, `ActiveRecord` advances
+non-blockingly across `poll()` ticks (draining up to 64 samples per poll and
+waiting up to 10 ms between timed samples without blocking the UI event loop),
+while direct library `dispatch_screen` executes synchronously in one call.
+Each success contains `mode`, `records: !i`, `bytes: !i`, `truncated: !b`, and
+`payload` (a strict-XUN `!b64` scalar encoding the XAR1 bytes). `truncated` means
+the byte or record budget was exhausted; expiry of the requested sampling
+duration alone is normal completion. Only complete records are returned. The
+effective byte budget is at most `(limits.max_frame_bytes - 256) / 2` to reserve
+envelope and encoding space, and the exact serialized response is checked against
+the frame limit as well. If the first record cannot fit, or a sink/snapshot fails,
+the recorder is aborted and the request returns `adapter_error`. A later record
+that cannot fit returns the completed prefix with `truncated=true`. The response
+uses the normal `XU_XACP_WRITE_TIMEOUT_MS` frame write deadline.
 
 `frames` uses `screen_screenshot` followed by `surface_record`, exporting
 dimensions only with `redacted=true`; each native Surface is disposed before
-continuing. It does not export frame pixels. Screen has no public input event
-history/subscription, so `events` emits current-state observations labelled
-`state=true`, with `window`, `canvas`, `generation`, and `open`. These are not
-input events, and sampling neither injects input nor requires UI_MUTATE.
-The Screen owner services the request synchronously, so samples do not pump
-the application's UI event loop or reconstruct events between requests.
+continuing. It does not export frame pixels. `events` first drains up to 128
+buffered real input and `ui.act` records from `Screen`'s bounded event ring
+(automatically zeroing `key` on secure/password focus and omitting `set_text`
+plaintext); when the ring is empty it falls back to a current-state observation
+labelled `state=true`, with `window`, `canvas`, `generation`, and `open`.
+Sampling neither injects input nor requires UI_MUTATE.
 
 Clients pull successive segments by repeating `ui.record`; every segment
 starts at sequence 1 and there is no persistent recorder or continuation
@@ -516,26 +537,28 @@ bytes without waiting for ring space. Writers/snapshot copies use a runtime
 mutex; serialization occurs outside the lock.
 
 Data fields are `stream`, `since`, `count`, `total`, `base`, `dropped`,
-`truncated`, `next_since`, and quoted `data`. Numeric fields use `!i`, and
+`truncated`, `next_since`, and strict-XUN `data`. Numeric fields use `!i`, and
 `truncated` uses `!b`. Offsets/counts measure original bytes:
 
 - `total` is cumulative captured bytes; retained range is `[base, total)` with
   `base = max(0, total - capacity)`.
 - Requested `since < base` starts at `base`; returned `since` is that actual
   start, `dropped = base - requested_since`. Otherwise `dropped = 0`.
-- `since == total` returns an empty page; `since > total` is `adapter_error`
-  with `msg: "since beyond end of stream"`, consuming the id.
+- `since == total` returns an empty page (`data: ""`); `since > total` is
+  `adapter_error` with `msg: "since beyond end of stream"`, consuming the id.
 - `count <= max_bytes`; `next_since = since + count`;
   `truncated = next_since < total`. Continue with `since = next_since`.
-- A single snapshot fixes `base/total` for the response. Escape expansion that
-  would overflow the frame causes automatic page shrinking. Pages need not
-  align to UTF-8 boundaries.
+- A single snapshot fixes `base/total` for the response. Encoding expansion
+  (`\"`/`\\` quoting or 4/3x `!b64`) that would overflow the frame causes
+  automatic page shrinking. Pages need not align to UTF-8 boundaries.
 
-Quoted `data` preserves bytes: valid UTF-8 may remain literal; quotes,
-backslashes, and whitespace use escapes; other control/non-UTF-8 bytes use
-`\xHH`. These are original log bytes without tree/screenshot redaction or path
-filtering. Reads are immediate snapshots, not long polls; new writes or dropped
-history may occur between calls.
+`data` preserves raw bytes losslessly in strict XUN v0.2.0-dev: clean
+single-line UTF-8 without control bytes uses double quotes (`\"`/`\\` escapes
+only); any slice containing LF/CR/TAB, control bytes (`< 32` or `127`), or
+invalid UTF-8 uses `!b64 <base64>`. Empty pages use `""`. These are original
+log bytes without tree/screenshot redaction or path filtering. Reads are
+immediate snapshots, not long polls; new writes or dropped history may occur
+between calls.
 
 Stdio frames use a dedicated duplicate of stdout whose fd bypasses capture
 hooks: protocol frames never enter output rings. It still writes to the same
@@ -590,35 +613,27 @@ and historical proposals do not imply additional operations or guarantees.
 
 ## 11. Source and evidence map
 
+The implementation lives in the `xulang-org/xu` repository (`dev` branch):
+
 | Area | Implementation |
 | --- | --- |
-| Schema, limits, lifecycle, permissions, nonce registry | [mod.xu](../../src/xacp/mod.xu) |
-| Framing, responses, dispatch, hello/idle clocks | [stdio.xu](../../src/xacp/stdio.xu) |
-| Jobs, registration, request timer, tree/actions | [marshal.xu](../../src/xacp/marshal.xu), [ui.xu](../../src/xacp/ui.xu), [Screen](../../src/ui/widgets/screen.xu) |
-| Redaction, PNG/files, private native sink | [screenshot.xu](../../src/xacp/screenshot.xu), [native bridge](../../src/ui/host/xu_ui_xacp.inc), [PNG bytes](../../src/image/png/bytes.xu) |
-| Output snapshots and write hooks | [output.xu](../../src/xacp/output.xu), [runtime capture](../../src/cmd/compile/rt_xacp_output.xu), [runtime I/O](../../src/cmd/compile/rt_io.xu), [runtime files](../../src/cmd/compile/rt_file.xu) |
-| Discovery, build/startup integration, CLI | [startup](../../src/cmd/compile/rt_startup.xu), [build](../../src/cmd/compile/driver_build.xu), [driver](../../src/cmd/compile/driver_entry.xu), [CLI/relay](../../src/cmd/xacp/main.xu) |
-| Timed reads and Windows probe | [os/socket.xu](../../src/os/socket.xu), [rt_file.xu](../../src/cmd/compile/rt_file.xu) |
+| Schema, limits, lifecycle, permissions, SHA-256 nonce registry | [src/xacp/mod.xu](https://github.com/xulang-org/xu/blob/dev/src/xacp/mod.xu) |
+| Framing, strict XUN v0.2.0-dev responses, `decode_scalar`, dispatch, clocks | [src/xacp/stdio.xu](https://github.com/xulang-org/xu/blob/dev/src/xacp/stdio.xu) |
+| Jobs, registration, request timer, non-blocking `ActiveRecord`, tree/actions | [src/xacp/marshal.xu](https://github.com/xulang-org/xu/blob/dev/src/xacp/marshal.xu), [src/xacp/ui.xu](https://github.com/xulang-org/xu/blob/dev/src/xacp/ui.xu), [src/xacp/record.xu](https://github.com/xulang-org/xu/blob/dev/src/xacp/record.xu), [src/ui/widgets/screen.xu](https://github.com/xulang-org/xu/blob/dev/src/ui/widgets/screen.xu) |
+| Redaction, PNG/files, private native sink | [src/xacp/screenshot.xu](https://github.com/xulang-org/xu/blob/dev/src/xacp/screenshot.xu), [src/ui/host/xu_ui_xacp.inc](https://github.com/xulang-org/xu/blob/dev/src/ui/host/xu_ui_xacp.inc), [src/image/png/bytes.xu](https://github.com/xulang-org/xu/blob/dev/src/image/png/bytes.xu) |
+| Output snapshots and write hooks | [src/xacp/output.xu](https://github.com/xulang-org/xu/blob/dev/src/xacp/output.xu), [src/runtime/core/host_xacp.xu](https://github.com/xulang-org/xu/blob/dev/src/runtime/core/host_xacp.xu) |
+| Discovery, build/startup integration, CLI (`xu-xacp`) | [src/xacp/startup.xu](https://github.com/xulang-org/xu/blob/dev/src/xacp/startup.xu), [src/xu/driver/xacp.xu](https://github.com/xulang-org/xu/blob/dev/src/xu/driver/xacp.xu), [src/cmd/xacp/main.xu](https://github.com/xulang-org/xu/blob/dev/src/cmd/xacp/main.xu) |
+| Timed reads and Windows probe | [src/os/socket.xu](https://github.com/xulang-org/xu/blob/dev/src/os/socket.xu) |
 
-Executable regression contracts:
-[xacp_smoke.py](../../scripts/xacp_smoke.py),
-[xacp_screen_marshal_smoke.py](../../scripts/xacp_screen_marshal_smoke.py),
-[xacp_screenshot_smoke.py](../../scripts/xacp_screenshot_smoke.py),
-[xacp_proc_output_smoke.py](../../scripts/xacp_proc_output_smoke.py),
-[fd_wait_read_smoke.py](../../scripts/fd_wait_read_smoke.py), with
-[frame helpers](../../scripts/xacp_frame.py),
-[frame fuzz](../../scripts/xacp_frame_fuzz.py), and
-[cross-protocol probes](../../scripts/xacp_cross_protocol_probe.py).
+Executable regression contracts in `xulang-org/xu/scripts/`:
+[xacp_smoke.py](https://github.com/xulang-org/xu/blob/dev/scripts/xacp_smoke.py),
+[xacp_screen_marshal_smoke.py](https://github.com/xulang-org/xu/blob/dev/scripts/xacp_screen_marshal_smoke.py),
+[xacp_screenshot_smoke.py](https://github.com/xulang-org/xu/blob/dev/scripts/xacp_screenshot_smoke.py) (Linux Cairo/Pango & macOS CoreGraphics headless raster fixtures),
+[xacp_ui_record_smoke.py](https://github.com/xulang-org/xu/blob/dev/scripts/xacp_ui_record_smoke.py),
+[xacp_proc_output_smoke.py](https://github.com/xulang-org/xu/blob/dev/scripts/xacp_proc_output_smoke.py),
+[xacp_write_timeout_smoke.py](https://github.com/xulang-org/xu/blob/dev/scripts/xacp_write_timeout_smoke.py),
+[fd_wait_read_smoke.py](https://github.com/xulang-org/xu/blob/dev/scripts/fd_wait_read_smoke.py),
+[xacp_frame.py](https://github.com/xulang-org/xu/blob/dev/scripts/xacp_frame.py),
+[xacp_frame_fuzz.py](https://github.com/xulang-org/xu/blob/dev/scripts/xacp_frame_fuzz.py), and
+[xacp_cross_protocol_probe.py](https://github.com/xulang-org/xu/blob/dev/scripts/xacp_cross_protocol_probe.py).
 Test source describes coverage, not proof of execution on every platform.
-
-Historical specifications dated 2026-10-28:
-[framing](../../docs/superpowers/specs/2026-10-28-xacp-length-prefix-framing-design.md),
-[fuzz](../../docs/superpowers/specs/2026-10-28-xacp-frame-fuzz-design.md),
-[request timeout](../../docs/superpowers/specs/2026-10-28-xacp-request-timeout-design.md),
-[hello/idle timeout](../../docs/superpowers/specs/2026-10-28-xacp-idle-hello-timeout-design.md),
-[ids/pagination](../../docs/superpowers/specs/2026-10-28-xacp-pagination-id-design.md),
-[nonce replay](../../docs/superpowers/specs/2026-10-28-xacp-nonce-replay-design.md),
-[Screen marshal](../../docs/superpowers/specs/2026-10-28-xacp-screen-marshal-design.md),
-[screenshots](../../docs/superpowers/specs/2026-10-28-xacp-screenshot-redact-design.md),
-[output](../../docs/superpowers/specs/2026-10-28-xacp-proc-output-design.md),
-[Windows timed stdio](../../docs/superpowers/specs/2026-10-28-xacp-windows-timed-stdio-design.md).

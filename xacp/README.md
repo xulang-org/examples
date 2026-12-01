@@ -23,7 +23,10 @@ make -C ../xu xacp-test
 `--xacp-port PORT`（或 `--xacp-port=PORT`）会同时启用 XACP，端口范围为
 0..65535。端口 0 禁用 TCP；非零端口由显式 `--xacp-tcp` 入口在 `127.0.0.1` 监听。
 另一个终端运行 `xu xacp connect PORT`，通过 stdin/stdout 逐帧请求/响应；
-或直接运行 `xu xacp call PORT OP [ARGS]` 自动完成 hello 握手并发送单次请求（可用 `XU_XACP_TOKEN` 传 token）。
+或直接运行 `xu xacp call [--token TOK] [--raw] [--timeout MS] [--save-png FILE] PORT OP [ARGS]`
+自动完成 hello 握手并发送单次请求（保留多行嵌套 XUN 参数缩进，可用 `XU_XACP_TOKEN`/`--token`
+传 token，默认超时 15000 ms 可由 `XU_XACP_CALL_TIMEOUT_MS`/`--timeout` 调整，`--save-png`
+可直接将 `inline_b64` 截图落盘为 PNG）。
 TCP 与 `--xacp-stdio` 均独占控制、不运行业务 main；`--` 前首个控制标志优先。
 每条连接独立会话，连接顺序处理；结束服务可终止进程。普通启动不监听。
 生成器目前只允许 hosted native 可执行程序，拒绝 lib/shared/test、嵌入式和
@@ -73,8 +76,9 @@ proc.status 返回 pid/state；proc.output 与全部 UI ops 经过 schema/权限
 例如：`../xu/bin/xu xacp control ./build/xacp-example < xacp/control.xun`。
 线上分帧为 XACP/1 长度前缀：`XACP/1\n<正文字节数>\n<恰好 N 字节 XUN 正文>`。
 传输层不解释正文内的分隔符或 NUL；正文仍必须是合法 XUN 并通过请求 schema 校验。
-响应包含 id、ok 和 data 或 error.code；可选 error.msg 在转义前限 256 字节，
-有内容才写，转义后的字段可能更长。能解析出请求 id 就回该 id，帧级失败 id 为 0。
+响应体严格遵循 **XUN v0.2.0-dev**，可直接经 `#encoding/xun` 无损往返解析：`!f` 浮点始终带小数点或指数（如 `0.0`、`12.0`）；单行可打印 UTF-8 字符串采用仅转义 `\"` 与 `\\` 的双引号；含换行/制表符/控制字节或非法 UTF-8 的标量采用内置 `!b64 <base64>` 标签（客户端可用 `xacp.decode_scalar(&doc, node)` 统一解码）。
+响应包含 id、ok 和 data 或 error.code；可选 error.msg 在编码前限 256 字节，
+有内容才写。能解析出请求 id 就回该 id，帧级失败 id 为 0。
 详见 [PROTOCOL.md](PROTOCOL.md#2-xacp1-framing-and-xun-bodies)。
 帧错误、schema_error（OPEN 会话中的 proc.output 参数错误除外）、auth_failed、nonce_replay、半帧 EOF（truncated_frame）与超限
 （frame_too_large）回错误后关闭该会话并结束连接控制循环，同批后续帧不再处理。
@@ -155,12 +159,12 @@ XU_UI_SIM=1 XU_XACP_TOKEN=local-control-token XACP_EXAMPLE_TCP=4321 ./build/xacp
 tree 中 password/secure 控件（`Screen.secret_input` 或 `set_secure` 标记）text 为空且
 `redacted: !b true`；普通 text 截断到 256 字节（保留 UTF-8 边界），超出加
 `text_truncated: !b true`。响应根和 data 均含 `redacted: !b`；不回窗口标题。
-tree text、hello nonce 回显和错误 msg 使用路径 token 过滤，识别出的宿主绝对路径
-与 `$HOME` 替换为 `<path>`；proc.output 保留原始字节，不做该过滤。
+tree text、hello nonce 回显和错误 msg 使用路径 token 过滤，识别出的宿主绝对路径、
+`$HOME`、`~/` 与 `file://` URI 替换为 `<path>`；proc.output 保留原始字节，不做该过滤。
 两种请求均接受 `raw: !b true`，需要 RAW；无 RAW 返回带 id 的
 `permission_denied`，不断连、不消耗 id。RAW 关闭序列化层的文本截断和秘密控件
-遮盖，但仍做路径过滤；底层 Screen 枚举已清空的 password-editor text 不会恢复，
-RAW 也不返回窗口标题。
+遮盖（`Screen.xacp_tree` 将原文交给序列化层按 `raw` 判定），但仍做路径过滤，
+RAW 也不返回窗口标题。`ui.act` 的 `set_text` 支持空字符串 `""` 用于清空输入框。
 
 `ui.screenshot` 导出 RGBA8 PNG（仅 IHDR/IDAT/IEND，无文本或 EXIF），
 返回 `width/height/pixel_width/pixel_height`、`mime: image/png`、PNG 字节数 `bytes`。
@@ -187,16 +191,16 @@ UI 超时后到达的回复不能写文件；未链接原生文件桥接或不�
 | `encode_error` | 像素读回或 PNG 编码失败；带 id，不断连。 |
 
 `surface_record` 仍仅导出尺寸元数据，标记 `redacted=true`，不导出帧像素。
-`ui.record` 在匹配的 Screen 上使用内存有界 sink，同步采样后返回一段完整 XAR1。
+`ui.record` 在匹配的 Screen 上使用内存有界 sink，附着 `poll()` 路径通过非阻塞 `ActiveRecord`
+跨轮询推进采样（不阻塞业务 UI 事件循环），完成后返回一段完整 XAR1（`payload` 以严格 XUN `!b64` 编码）。
 客户端重复请求形成拉取式分段流，每段序号从 1 开始；每请求仍只有一个 XACP 响应，
 没有跨请求录制状态或续传游标。参数为 `win: !i`（正数）、`mode: events|frames`，
 可选 `max_bytes: !i`（默认 65536，1..max_frame_bytes）、`max_records: !i`（默认 64，>=1）
 及 `duration_ms: !i`（默认 0，范围 0..request_timeout_ms-1）。0 表示立即采样一次，
 正数窗口内重复采样，采样间最多等待 10 ms；排队时间计入请求超时。
-成功 data 含 `mode`、`records`、`bytes`、`truncated` 和带引号的 XAR1 `payload`。
+成功 data 含 `mode`、`records`、`bytes`、`truncated` 和 `!b64` 编码的 XAR1 `payload`。
 `frames` 使用截图的尺寸元数据；`events` 优先排出近期脱敏后的真实交互/动作记录（最多 128 条），
 无缓冲事件时回退返回标记 `state=true` 的当前 `window/canvas/generation/open` 状态，不注入输入，不要求 UI_MUTATE。
-采样占用 UI-owner 的本次 poll，不推进业务事件循环，也不补录请求间的事件。
 无 Screen 为 `not_implemented`，窗口不符为 `stale_window`；`stream_required` 仅保留给
 未提供 sink/采样能力的适配器，常规 Screen 路径不再返回。
 `proc.output` 接受 `stream`（stdout/stderr）、`since`（>=0）和 `max_bytes`
@@ -207,11 +211,11 @@ fd 1/2 写入，原样透传；不是对全部外部原生代码或子进程输�
 4096..16777216，非法值回退默认，满时丢弃最旧字节。未接入捕获的宿主仍返回
 `not_implemented`。`since` 是单调绝对字节偏移，响应字段为 `stream`、`since`、
 `count`、`total`、`base`、`dropped`、`truncated`、`next_since`、`data`。
-游标早于 `base` 时从 `base` 返回并报告 `dropped`；等于 `total` 返回空页；超过
-`total` 返回 `adapter_error`，会话保持可用。`data` 使用引号转义，非 UTF-8 和
-控制字节使用 `\xHH`；分页按原始字节计数，不对齐 UTF-8。转义膨胀超过帧上限
-时自动缩页，客户端用 `next_since` 继续轮询。OPEN 会话中的输出参数错误不消耗
-id，返回 `schema_error` 后可重试。stdio 控制帧通过 stdout 的专用复制 fd 写出，
+游标早于 `base` 时从 `base` 返回并报告 `dropped`；等于 `total` 返回空页（`data: ""`）；超过
+`total` 返回 `adapter_error`，会话保持可用。`data` 严格按 XUN v0.2.0-dev 编码：单行纯净
+UTF-8 使用双引号（仅转义 `\"` 与 `\\`），含换行/制表符/控制字节或非法 UTF-8 时使用
+`!b64 <base64>`；分页按原始字节计数，不对齐 UTF-8。编码膨胀超过帧上限时自动缩页，
+客户端用 `next_since` 继续轮询。OPEN 会话中的输出参数错误不消耗 id，返回 `schema_error` 后可重试。stdio 控制帧通过 stdout 的专用复制 fd 写出，
 不进入缓冲；该 fd 仍指向原 stdout，业务 stdout 不会自动重定向，须避免日志与帧混写。
 attach 的输出请求直接由控制协程处理，不需要 Screen 注册或 UI-owner poll。
 `ui.record.max_bytes` 含 XAR1 头和尾 LF。实现将有效预算进一步限制为
@@ -240,9 +244,9 @@ main 自行处理；TCP 顺序监听持续运行至进程退出，单个坏 peer
 `python3 ../xu/scripts/xacp_screen_marshal_smoke.py`。脚本检查 stdin 保持打开时 main 已运行、
 真实树/动作序列化、转义帧边界、权限、重复注册拒绝、注销/重注册、close/dispose、
 排队请求失效，以及旁路 TCP 的 HTTP POST 探针和后续会话恢复。
-`python3 ../xu/scripts/xacp_screenshot_smoke.py` 在 Linux 链接实际 Cairo/Pango 渲染后端，
-不创建桌面窗口，覆盖 stdio 和 attach 两种启动方式的 PNG/RAW/脱敏像素、私有文件、
-FIFO/断连清理、超限、目录权限/符号链接、UTF-8 截断及路径过滤；需要 C++、GTK4/Pango 开发库。
+`python3 ../xu/scripts/xacp_screenshot_smoke.py` 在 Linux（Cairo/Pango）与 macOS（CoreGraphics）
+链接原生无头渲染后端，不创建桌面窗口，覆盖 stdio 和 attach 两种启动方式的 PNG/RAW/脱敏像素、
+私有文件、FIFO/断连清理、超限、目录权限/符号链接、UTF-8 截断及路径过滤。
 `python3 ../xu/scripts/xacp_ui_record_smoke.py` 复用该真实渲染夹具，检查 stdio/attach 的
-XAR1 分段、序号/长度、字节与记录预算、坏参数错误码、无 Screen、权限和请求超时，
+XAR1 分段、严格 XUN v0.2.0-dev 解析往返、字节与记录预算、坏参数错误码、无 Screen、权限和请求超时，
 并验证 sink 失败时的原子写入与 recorder 生命周期；已加入 `make -C ../xu xacp-test`。
