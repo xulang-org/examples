@@ -142,16 +142,16 @@ xu worker(1, ch) // ✅ 启动协程
 
 | 特色 | 示例 |
 |------|------|
-| 最小骨架、`<<` 退出 | [`examples/01_hello`](examples/01_hello) |
-| 默认不可变 / `$` / `const` | [`examples/02_bindings`](examples/02_bindings) |
-| `<-` `->`、区间、`match` | [`examples/03_control_flow`](examples/03_control_flow) |
-| struct + 方法、`$&` 接收者 | [`examples/04_functions_methods`](examples/04_functions_methods) |
-| `>>>` 错误流 | [`examples/05_errors`](examples/05_errors) |
-| move / `&` / `$&` | [`examples/06_ownership_borrow`](examples/06_ownership_borrow) |
-| 数组、字符串切片拷贝、插值 | [`examples/07_arrays_strings`](examples/07_arrays_strings) |
-| enum + match | [`examples/08_enum_match`](examples/08_enum_match) |
-| `struct@`、`#T`、`any` | [`examples/09_generics_temp`](examples/09_generics_temp) |
-| `xu` + `chan` | [`examples/10_concurrency`](examples/10_concurrency) |
-| XACP 启动发现、stdio / TCP 控制 | [`examples/xacp`](examples/xacp/README.md) |
+| 最小骨架、`<<` 退出 | [`01_hello`](01_hello) |
+| 默认不可变 / `$` / `const` | [`02_bindings`](02_bindings) |
+| `<-` `->`、区间、`match` | [`03_control_flow`](03_control_flow) |
+| struct + 方法、`$&` 接收者 | [`04_functions_methods`](04_functions_methods) |
+| `>>>` 错误流 | [`05_errors`](05_errors) |
+| move / `&` / `$&` | [`06_ownership_borrow`](06_ownership_borrow) |
+| 数组、字符串切片拷贝、插值 | [`07_arrays_strings`](07_arrays_strings) |
+| enum + match | [`08_enum_match`](08_enum_match) |
+| `struct@`、`#T`、`any` | [`09_generics_temp`](09_generics_temp) |
+| `xu` + `chan` | [`10_concurrency`](10_concurrency) |
+| XACP 启动发现、stdio / TCP 控制 | [`xacp`](xacp/README.md) |
 
 使用细则见 [`USAGE.md`](USAGE.md)。

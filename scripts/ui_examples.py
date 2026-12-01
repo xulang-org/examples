@@ -12,7 +12,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-APPLICATIONS = ROOT / "examples" / "16_ui_webview"
+APPLICATIONS = ROOT / "16_ui_webview"
 SAMPLES = {
     "webview_component": "Embedded native WebViews in a Canvas Screen with independent requests and focus",
     "interaction_gallery": "Refined trees, floating-label fields, real task progress and scrollable data",

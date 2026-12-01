@@ -5,8 +5,8 @@ XU_ROOT=$(CDPATH= cd -- "${XU_ROOT:-$ROOT/../xu}" && pwd -P)
 mode=${1:-run}
 example=${2:-01_hello}
 case "$mode" in run|check|build) ;; *) echo "expected run, check or build" >&2; exit 2 ;; esac
-case "$example" in */../*|../*|/*) echo "example must be relative to examples/" >&2; exit 2 ;; esac
-source="$ROOT/examples/$example"
+case "$example" in */../*|../*|/*) echo "example must be relative to repository root" >&2; exit 2 ;; esac
+source="$ROOT/$example"
 [ -d "$source" ] || { echo "missing example: $source" >&2; exit 1; }
 if [ ! -f "$source/xu.xun" ]; then source="$source/main.xu"; fi
 target=
@@ -21,7 +21,7 @@ mkdir -p "$ROOT/build"
 if [ -n "$target" ]; then
     artifact="$ROOT/build/$(basename "$example").wasm"
     "$runner" "$compiler" build "$source" --target "$target" -O0 -o "$artifact"
-    if [ "$mode" = run ]; then exec node "$ROOT/examples/$example/run.mjs" "$artifact"; fi
+    if [ "$mode" = run ]; then exec node "$ROOT/$example/run.mjs" "$artifact"; fi
     exit 0
 fi
 artifact="$ROOT/build/$(basename "$example").bin"

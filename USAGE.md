@@ -2,7 +2,7 @@
 
 <p align="center"><img src="brand/xu_classic.svg" alt="Xu" width="72" height="72"></p>
 
-本文按「怎么写日常代码」组织。先读 [`FEATURES.md`](FEATURES.md) 了解定位与特色记号；更细的规则见 [公开语言参考](https://xulang.org/docs/lang/syntax/)。每节末尾链到 [`examples/`](examples/) 里对应可运行程序。
+本文按「怎么写日常代码」组织。先读 [`FEATURES.md`](FEATURES.md) 了解定位与特色记号；更细的规则见 [公开语言参考](https://xulang.org/docs/lang/syntax/)。每节末尾链到对应可运行程序。
 
 ## 构建、运行与调试
 
@@ -61,7 +61,7 @@ fn main() int {
 | `<-` | break（语句首、无操作数） |
 | `->` | continue |
 
-示例：[`examples/01_hello`](examples/01_hello)
+示例：[`01_hello`](01_hello)
 
 ---
 
@@ -81,7 +81,7 @@ const MAX = 100
 - `$` 只修饰绑定，和类型上的 `$&T` 不是一回事。
 - 禁止全局可变变量；`const` 为编译期常量。
 
-示例：[`examples/02_bindings`](examples/02_bindings)
+示例：[`02_bindings`](02_bindings)
 
 ---
 
@@ -127,7 +127,7 @@ for { ... <- ... } // 无限循环 + break
 
 字符串 `match` 必须有 `else`。`->` / `<-` 写在语句首。
 
-示例：[`examples/03_control_flow`](examples/03_control_flow)
+示例：[`03_control_flow`](03_control_flow)
 
 ---
 
@@ -155,7 +155,7 @@ fn (c $&Counter) inc() {
 - `$&` 接收者：调用方绑定须为 `$`，或已是 `$&`。
 - 字段默认**包内可见**；跨模块字段加 `pub` 或 `pub:` 区块。
 
-示例：[`examples/04_functions_methods`](examples/04_functions_methods)
+示例：[`04_functions_methods`](04_functions_methods)
 
 ---
 
@@ -199,7 +199,7 @@ fn load_or_fallback(ok bool) string {
 4. `>>> (err)` 块内必须对左侧赋值，或用 `<<` / `<-` / `->` / `>>>` / `<<<` 终止。
 5. `err.msg()` 只读；`err is T` 判断；`err as T` 取出并销毁盒子。
 
-示例：[`examples/05_errors`](examples/05_errors)
+示例：[`05_errors`](05_errors)
 
 ---
 
@@ -231,7 +231,7 @@ fn append_bang(s $&string) {
 
 共享借用存活期间不可写 / move / 再取 `$&`；独占借用期间禁止冲突访问。
 
-示例：[`examples/06_ownership_borrow`](examples/06_ownership_borrow)
+示例：[`06_ownership_borrow`](06_ownership_borrow)
 
 ---
 
@@ -251,7 +251,7 @@ println("hi $name") // 插值
 - 索引越界、除零：运行时 fail-loud。
 - `[]string` 的 for-in 会隐式克隆元素；其它 owning 元素规则见[所有权参考](https://xulang.org/docs/lang/memory/)。
 
-示例：[`examples/07_arrays_strings`](examples/07_arrays_strings)
+示例：[`07_arrays_strings`](07_arrays_strings)
 
 ---
 
@@ -276,7 +276,7 @@ match c {
 - 泛型：`enum Opt#T { None, Some(T) }`（见[类型参考](https://xulang.org/docs/lang/types/)）。
 - owning 载荷的 match 会**消费**主体。
 
-示例：[`examples/08_enum_match`](examples/08_enum_match)
+示例：[`08_enum_match`](08_enum_match)
 
 ---
 
@@ -308,7 +308,7 @@ v := n as int
 
 有匹配方法即满足约束，无需 `impl`。动态装箱对用户 `struct@` 已可用（闭世界 itable）；日常优先静态 `item# I`。
 
-示例：[`examples/09_generics_temp`](examples/09_generics_temp)
+示例：[`09_generics_temp`](09_generics_temp)
 
 ---
 
@@ -331,7 +331,7 @@ fn main() int {
 - Channel 转移所有权；不要把借用送进协程。
 - `select`、无缓冲会合、`close` 见[并发参考](https://xulang.org/docs/lang/concurrency/)。
 
-示例：[`examples/10_concurrency`](examples/10_concurrency)
+示例：[`10_concurrency`](10_concurrency)
 
 ---
 
@@ -341,14 +341,14 @@ fn main() int {
 
 ```sh
 mkdir -p build
-xu build examples/01_hello/main.xu -o build/hello
-xu run examples/01_hello/main.xu
-xu build examples/01_hello # 目录须有 xu.xun；不递归构建子目录
-xu check examples/01_hello
-xu build --debug-build examples/01_hello/main.xu -o build/hello_debug
-xu fmt examples/01_hello/main.xu -w
-xu map examples/01_hello/main.xu
-xu doc examples/01_hello/main.xu -o build/hello.md
+xu build 01_hello/main.xu -o build/hello
+xu run 01_hello/main.xu
+xu build 01_hello # 目录须有 xu.xun；不递归构建子目录
+xu check 01_hello
+xu build --debug-build 01_hello/main.xu -o build/hello_debug
+xu fmt 01_hello/main.xu -w
+xu map 01_hello/main.xu
+xu doc 01_hello/main.xu -o build/hello.md
 xu test test.example.xu -v # 替换成自己的测试组件文件
 # 测试文件须命名为 test.<名称>.xu，包为 @main
 # test_* 函数无参数、无返回类型；普通源码禁止声明 test_* / bench_*

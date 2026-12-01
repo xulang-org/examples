@@ -6,7 +6,7 @@
 
 ## 修改与验证
 
-从仓库根运行，`EXAMPLE` 是 `examples/` 下的相对目录。默认用相邻 `../xu` 的产品编译器，可用 `XU_ROOT` 指定实际 checkout：
+从仓库根运行，`EXAMPLE` 是仓库根目录下的相对目录。默认用相邻 `../xu` 的产品编译器，可用 `XU_ROOT` 指定实际 checkout：
 
 ```sh
 make check EXAMPLE=01_hello
