@@ -2,6 +2,11 @@
 
 // Acoustic Lab: Mic dB & Oscilloscope, Tone Generator, DTMF Dialer, Morse Beacon
 
+const DTMF_LABELS [16]string = ["1", "2", "3", "A", "4", "5", "6", "B", "7", "8", "9", "C", "*", "0", "#", "D"]
+const DTMF_CODES [16]int = [49, 50, 51, 65, 52, 53, 54, 66, 55, 56, 57, 67, 42, 48, 35, 68]
+const TONE_FREQS [8]int = [220, 440, 523, 659, 880, 1000, 2000, 4000]
+const MORSE_PRESETS [4]string = ["SOS", "XU ZERO", "CQ CQ", "73 OK"]
+
 struct AcousticState {
     mode int // 0=menu, 1=mic, 2=tone, 3=dtmf, 4=morse
     sel int
@@ -21,23 +26,21 @@ fn acoustic_init_state() AcousticState {
 }
 
 fn dtmf_label(idx int) string {
-    labels := ["1", "2", "3", "A", "4", "5", "6", "B", "7", "8", "9", "C", "*", "0", "#", "D"]
-    << copy(&labels[idx])
+    s := DTMF_LABELS[idx]
+    << copy(&s)
 }
 
 fn dtmf_code(idx int) int {
-    codes := [49, 50, 51, 65, 52, 53, 54, 66, 55, 56, 57, 67, 42, 48, 35, 68]
-    << codes[idx]
+    << DTMF_CODES[idx]
 }
 
 fn tone_freq(idx int) int {
-    freqs := [220, 440, 523, 659, 880, 1000, 2000, 4000]
-    << freqs[idx]
+    << TONE_FREQS[idx]
 }
 
 fn morse_preset(idx int) string {
-    presets := ["SOS", "XU ZERO", "CQ CQ", "73 OK"]
-    << copy(&presets[idx])
+    s := MORSE_PRESETS[idx]
+    << copy(&s)
 }
 
 fn acoustic_draw(os &OsState, st &AcousticState) {

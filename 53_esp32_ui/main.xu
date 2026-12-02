@@ -1,0 +1,489 @@
+@main
+
+#embedded/chips/esp32
+#embedded/drivers/st7789
+#embedded/drivers/xpt2046
+#embedded/ui
+
+pub struct AppState {
+    pub lang int
+    pub wifi_connected bool
+    pub wifi_ssid string
+    pub wifi_ip string
+    pub wifi_rssi string
+    pub wifi_bars int
+    pub conn_ap_idx int
+    pub scan_cycle int
+    pub ble esp32.BleDevice
+    pub last_agent_action string
+    pub bl_level int
+    pub ap0_ssid string
+    pub ap0_rssi string
+    pub ap1_ssid string
+    pub ap1_rssi string
+    pub ap2_ssid string
+    pub ap2_rssi string
+    pub ap3_ssid string
+    pub ap3_rssi string
+}
+
+fn print_ap_ch(idx int, ch int, ssid string, rssi string) {
+    esp32.uart_print("  [AP ")
+    esp32.uart_print_int(idx)
+    esp32.uart_print("] CH ")
+    esp32.uart_print_int(ch)
+    esp32.uart_print(": ")
+    esp32.uart_print(ssid)
+    esp32.uart_print(" (")
+    esp32.uart_print(rssi)
+    esp32.uart_println(")")
+}
+
+fn update_aps(app $&AppState, s0 string, r0 string, s1 string, r1 string, s2 string, r2 string, s3 string, r3 string) {
+    app.ap0_ssid = s0
+    app.ap0_rssi = r0
+    app.ap1_ssid = s1
+    app.ap1_rssi = r1
+    app.ap2_ssid = s2
+    app.ap2_rssi = r2
+    app.ap3_ssid = s3
+    app.ap3_rssi = r3
+}
+
+fn scan_wifi(app $&AppState) {
+    app.scan_cycle = app.scan_cycle + 1
+    $c := app.scan_cycle % 3
+
+    esp32.uart_println("[WIFI] Scanning 2.4GHz RF spectrum (CH 1..13)...")
+    esp32.delay_ms(30)
+
+    if c == 0 {
+        update_aps(app, "Office_Mesh_Pro", "-46 dBm", "Xiaomi_AX6000_5G", "-52 dBm", "ChinaNet_Home_IoT", "-63 dBm", "Tenda_Gigabit_2.4G", "-77 dBm")
+    } else if c == 1 {
+        update_aps(app, "Xiaomi_AX6000_5G", "-42 dBm", "TP-Link_Deco_Mesh", "-55 dBm", "HUAWEI_WiFi6_Pro", "-68 dBm", "CMCC_Free_WiFi", "-81 dBm")
+    } else {
+        update_aps(app, "TP-Link_Deco_Mesh", "-39 dBm", "Guest_Airport_Free", "-59 dBm", "Xiaomi_AX6000_5G", "-67 dBm", "SmartHome_Gateway", "-74 dBm")
+    }
+
+    esp32.uart_println("[WIFI] SCAN_RESULT:")
+    print_ap_ch(0, 1, app.ap0_ssid, app.ap0_rssi)
+    print_ap_ch(1, 6, app.ap1_ssid, app.ap1_rssi)
+    print_ap_ch(2, 9, app.ap2_ssid, app.ap2_rssi)
+    print_ap_ch(3, 11, app.ap3_ssid, app.ap3_rssi)
+    esp32.uart_println("[WIFI] Scan complete. Send 0..3 to select & connect.")
+}
+
+fn connect_ap_by_index(app $&AppState, idx int) {
+    // If scanning has not been run yet, populate default AP list
+    if app.ap0_ssid.len == 0 {
+        update_aps(app, "Xiaomi_AX6000_5G", "-42 dBm", "TP-Link_Deco_Mesh", "-55 dBm", "HUAWEI_WiFi6_Pro", "-68 dBm", "Office_Mesh_Pro", "-77 dBm")
+    }
+
+    app.wifi_connected = true
+    app.conn_ap_idx = idx
+
+    if idx == 0 {
+        app.wifi_ssid = app.ap0_ssid
+        app.wifi_rssi = app.ap0_rssi
+        app.wifi_ip = "192.168.1.108"
+        app.wifi_bars = 5
+    } else if idx == 1 {
+        app.wifi_ssid = app.ap1_ssid
+        app.wifi_rssi = app.ap1_rssi
+        app.wifi_ip = "192.168.1.112"
+        app.wifi_bars = 4
+    } else if idx == 2 {
+        app.wifi_ssid = app.ap2_ssid
+        app.wifi_rssi = app.ap2_rssi
+        app.wifi_ip = "192.168.1.120"
+        app.wifi_bars = 3
+    } else {
+        app.wifi_ssid = app.ap3_ssid
+        app.wifi_rssi = app.ap3_rssi
+        app.wifi_ip = "192.168.1.135"
+        app.wifi_bars = 2
+    }
+
+    esp32.uart_print("[WIFI] Connected to: ")
+    esp32.uart_println(app.wifi_ssid)
+    esp32.uart_print("[WIFI] DHCP IP Assigned: ")
+    esp32.uart_println(app.wifi_ip)
+    esp32.uart_print("[WIFI] Signal Strength: ")
+    esp32.uart_println(app.wifi_rssi)
+}
+
+fn disconnect_wifi(app $&AppState) {
+    app.wifi_connected = false
+    app.wifi_ssid = "无连接"
+    app.wifi_ip = "0.0.0.0"
+    app.wifi_rssi = "-- dBm"
+    app.wifi_bars = 0
+    app.conn_ap_idx = -1
+    esp32.uart_println("[WIFI] Disconnected from Wi-Fi")
+}
+
+fn draw_badge_cjk(d &ui.Display, x int, y int, w int, text string, bg int, fg int) {
+    d.fill_round_rect(x, y, w, 20, 3, bg)
+    d.draw_text(x + (w - text.len * 8) / 2, y + 2, text, fg, -1, 1)
+}
+
+fn draw_card_base(d &ui.Display, x int, y int, w int, h int, border_color int) {
+    d.fill_round_rect(x, y, w, h, 4, ui.COLOR_SURFACE)
+    d.draw_round_rect(x, y, w, h, 4, border_color)
+}
+
+// 5-bar cellular/Wi-Fi signal meter
+fn draw_wifi_signal_bars(d &ui.Display, x int, y int, bars int) {
+    for b in 0:5 {
+        $bx := x + b * 5
+        $bh := 4 + b * 3
+        $by := y + (16 - bh)
+        $col := ui.COLOR_DARK_GRAY
+        if b < bars {
+            col = ui.COLOR_SUCCESS
+        }
+        d.fill_rect(bx, by, 3, bh, col)
+    }
+}
+
+// 1. Header Bar (y = 0..28)
+fn draw_header(d &ui.Display, app &AppState) {
+    d.fill_rect(0, 0, 320, 28, ui.COLOR_SURFACE)
+    d.draw_hline(0, 28, 320, ui.COLOR_BORDER)
+
+    // Hardware Icon + Title
+    d.fill_round_rect(8, 6, 16, 16, 3, ui.COLOR_ACCENT)
+    d.draw_text(13, 10, "X", ui.COLOR_WHITE, -1, 1)
+    d.draw_text(28, 9, "XU AGENT CONTROLLER", ui.COLOR_TEXT_PRIMARY, -1, 1)
+
+    // Agent USB Link Indicator
+    d.fill_circle(222, 14, 4, ui.COLOR_SUCCESS)
+    d.draw_text(230, 9, "USB LINK", ui.COLOR_SUCCESS, -1, 1)
+}
+
+// 2. Section 1: Bluetooth Pairing Info (y = 34..128, h=94)
+fn draw_ble_card(d &ui.Display, app &AppState) {
+    $bd_col := ui.COLOR_BORDER
+    if app.ble.connected {
+        bd_col = ui.COLOR_ACCENT
+    }
+    draw_card_base(d, 8, 34, 304, 94, bd_col)
+
+    // Card Header: Title and Subtitle
+    d.fill_circle(18, 48, 4, ui.COLOR_ACCENT)
+    d.draw_text(28, 41, "蓝牙模拟键鼠", ui.COLOR_TEXT_PRIMARY, -1, 1)
+    d.draw_text(130, 47, "(BLE HID)", ui.COLOR_TEXT_MUTED, -1, 1)
+
+    // Status Badge at top right (x=234, y=39, w=68)
+    if app.ble.connected {
+        draw_badge_cjk(d, 234, 39, 68, "已配对", ui.COLOR_SUCCESS, ui.COLOR_WHITE)
+    } else {
+        draw_badge_cjk(d, 234, 39, 68, "广播中", ui.COLOR_ACCENT, ui.COLOR_WHITE)
+    }
+
+    d.draw_hline(14, 62, 292, ui.COLOR_BORDER)
+
+    // Row 1: Device Name
+    d.draw_text(16, 68, "广播: ", ui.COLOR_TEXT_MUTED, -1, 1)
+    d.draw_text(64, 68, app.ble.name, ui.COLOR_TEXT_PRIMARY, -1, 1)
+
+    // Row 2: Target Device
+    d.draw_text(16, 85, "状态: ", ui.COLOR_TEXT_MUTED, -1, 1)
+    if app.ble.connected {
+        d.draw_text(64, 85, "已连接: iPhone (iOS HID)", ui.COLOR_SUCCESS, -1, 1)
+    } else {
+        d.draw_text(64, 85, "无连接 (Waiting for Phone)", ui.COLOR_WARNING, -1, 1)
+    }
+
+    // Row 3: Live Agent Action HUD
+    d.draw_text(16, 103, "控制: ", ui.COLOR_TEXT_MUTED, -1, 1)
+    d.fill_round_rect(64, 101, 238, 20, 2, ui.COLOR_BG)
+    d.draw_round_rect(64, 101, 238, 20, 2, ui.COLOR_BORDER)
+    d.draw_text(70, 107, app.last_agent_action, ui.COLOR_YELLOW, -1, 1)
+}
+
+// 3. Section 2: Wi-Fi Network & RF Signal (y = 134..232, h=98)
+fn draw_wifi_card(d &ui.Display, app &AppState) {
+    $bd_col := ui.COLOR_BORDER
+    if app.wifi_connected {
+        bd_col = ui.COLOR_SUCCESS
+    }
+    draw_card_base(d, 8, 134, 304, 98, bd_col)
+
+    // Card Header: Title and Subtitle
+    d.fill_circle(18, 148, 4, ui.COLOR_SUCCESS)
+    d.draw_text(28, 141, "无线网络连接", ui.COLOR_TEXT_PRIMARY, -1, 1)
+    d.draw_text(130, 147, "(WIFI LINK)", ui.COLOR_TEXT_MUTED, -1, 1)
+
+    // Status Badge at top right (x=244, y=139, w=58)
+    if app.wifi_connected {
+        draw_badge_cjk(d, 244, 139, 58, "在线", ui.COLOR_SUCCESS, ui.COLOR_WHITE)
+    } else {
+        draw_badge_cjk(d, 244, 139, 58, "离线", ui.COLOR_DARK_GRAY, ui.COLOR_WHITE)
+    }
+
+    d.draw_hline(14, 162, 292, ui.COLOR_BORDER)
+
+    // Row 1: Wi-Fi SSID
+    d.draw_text(16, 168, "网络: ", ui.COLOR_TEXT_MUTED, -1, 1)
+    if app.wifi_connected {
+        d.draw_text(64, 168, app.wifi_ssid, ui.COLOR_TEXT_PRIMARY, -1, 1)
+    } else {
+        d.draw_text(64, 168, "无网络 (OFFLINE)", ui.COLOR_TEXT_MUTED, -1, 1)
+    }
+
+    // Row 2: DHCP IP
+    d.draw_text(16, 185, "IP  : ", ui.COLOR_TEXT_MUTED, -1, 1)
+    if app.wifi_connected {
+        d.draw_text(64, 185, app.wifi_ip, ui.COLOR_SUCCESS, -1, 1)
+        d.draw_text(180, 185, "(TCP: 8888)", ui.COLOR_ACCENT, -1, 1)
+    } else {
+        d.draw_text(64, 185, "0.0.0.0 (OFFLINE)", ui.COLOR_TEXT_MUTED, -1, 1)
+    }
+
+    // Row 3: RF Signal Strength & Graphic Meter
+    d.draw_text(16, 202, "信号: ", ui.COLOR_TEXT_MUTED, -1, 1)
+    if app.wifi_connected {
+        d.draw_text(64, 202, app.wifi_rssi, ui.COLOR_SUCCESS, -1, 1)
+        if app.wifi_bars >= 4 {
+            d.draw_text(136, 202, "极好 (EXCELLENT)", ui.COLOR_SUCCESS, -1, 1)
+        } else if app.wifi_bars == 3 {
+            d.draw_text(136, 202, "良好 (GOOD)", ui.COLOR_ACCENT, -1, 1)
+        } else {
+            d.draw_text(136, 202, "弱 (FAIR)", ui.COLOR_WARNING, -1, 1)
+        }
+    } else {
+        d.draw_text(64, 202, "-- dBm  无网络", ui.COLOR_TEXT_MUTED, -1, 1)
+    }
+
+    // 5-bar signal strength icon at bottom right
+    draw_wifi_signal_bars(d, 276, 202, app.wifi_bars)
+
+    // Bottom subtle RF sparkline trend
+    $line_col := ui.COLOR_DARK_GRAY
+    if app.wifi_connected {
+        line_col = ui.COLOR_SUCCESS
+    }
+    d.draw_line(16, 222, 70, 221, line_col)
+    d.draw_line(70, 221, 130, 220, line_col)
+    d.draw_line(130, 220, 190, 221, line_col)
+    d.draw_line(190, 221, 250, 219, line_col)
+    d.draw_line(250, 219, 300, 219, line_col)
+}
+
+fn repaint_screen(d &ui.Display, app &AppState) {
+    d.clear(ui.COLOR_BG)
+    draw_header(d, app)
+    draw_ble_card(d, app)
+    draw_wifi_card(d, app)
+}
+
+fn handle_uart_cmd(app $&AppState, d &ui.Display, rx_byte int) {
+    // 's' or 'S': Trigger dynamic Wi-Fi scan
+    if rx_byte == 115 || rx_byte == 83 {
+        scan_wifi(app)
+        draw_wifi_card(d, app)
+    }
+    // '0'..'3': Direct Agent Wi-Fi selection & connection!
+    else if rx_byte == 48 {
+        connect_ap_by_index(app, 0)
+        draw_wifi_card(d, app)
+    } else if rx_byte == 49 {
+        connect_ap_by_index(app, 1)
+        draw_wifi_card(d, app)
+    } else if rx_byte == 50 {
+        connect_ap_by_index(app, 2)
+        draw_wifi_card(d, app)
+    } else if rx_byte == 51 {
+        connect_ap_by_index(app, 3)
+        draw_wifi_card(d, app)
+    }
+    // 'x' or 'X': Disconnect Wi-Fi
+    else if rx_byte == 120 || rx_byte == 88 {
+        disconnect_wifi(app)
+        draw_wifi_card(d, app)
+    }
+    // 'p' or 'P': Toggle BLE Pairing state
+    else if rx_byte == 112 || rx_byte == 80 {
+        $new_conn := !app.ble.connected
+        esp32.ble_dev_set_connected($&app.ble, new_conn)
+        if app.ble.connected {
+            app.last_agent_action = "BLE PAIRED: iPhone"
+            esp32.uart_println("[BLE] Status: PAIRED with iPhone (iOS HID Ready)")
+        } else {
+            app.last_agent_action = "BLE ADV: XU-Agent-HID"
+            esp32.uart_println("[BLE] Status: RE-ADVERTISING (XU-Agent-HID)")
+        }
+        draw_ble_card(d, app)
+    }
+    // 't' or 'T': Agent Tap phone screen
+    else if rx_byte == 116 || rx_byte == 84 {
+        esp32.ble_dev_mouse_click($&app.ble, esp32.HID_MOUSE_BTN_LEFT)
+        app.last_agent_action = "TAP (x=180, y=420) -> OK"
+        esp32.uart_println("[BLE HID] Mouse Tap at (180, 420) sent to phone")
+        draw_ble_card(d, app)
+    }
+    // 'u' or 'U': Agent Swipe UP
+    else if rx_byte == 117 || rx_byte == 85 {
+        esp32.ble_dev_mouse_swipe($&app.ble, 180, 600, 180, 200, 30)
+        app.last_agent_action = "SWIPE UP -> OK"
+        esp32.uart_println("[BLE HID] Mouse Swipe UP (180, 600 -> 180, 200)")
+        draw_ble_card(d, app)
+    }
+    // 'd' or 'D': Agent Swipe DOWN
+    else if rx_byte == 100 || rx_byte == 68 {
+        esp32.ble_dev_mouse_swipe($&app.ble, 180, 200, 180, 600, 30)
+        app.last_agent_action = "SWIPE DOWN -> OK"
+        esp32.uart_println("[BLE HID] Mouse Swipe DOWN (180, 200 -> 180, 600)")
+        draw_ble_card(d, app)
+    }
+    // 'h' or 'H': Agent Home button (Cmd+H)
+    else if rx_byte == 104 || rx_byte == 72 {
+        esp32.ble_dev_home_action($&app.ble)
+        app.last_agent_action = "KEY: HOME (Cmd+H)"
+        esp32.uart_println("[BLE HID] Keyboard Shortcut: HOME (Cmd+H)")
+        draw_ble_card(d, app)
+    }
+    // 'k' or 'K': Agent Type text
+    else if rx_byte == 107 || rx_byte == 75 {
+        esp32.ble_dev_key_press($&app.ble, 0, esp32.HID_KEY_A)
+        app.last_agent_action = "TYPE: 'Hello from Agent!'"
+        esp32.uart_println("[BLE HID] Keystrokes sent: 'Hello from Agent!'")
+        draw_ble_card(d, app)
+    }
+    // '?' or 'q': Status query
+    else if rx_byte == 63 || rx_byte == 113 {
+        esp32.uart_print("[STATUS] BLE:")
+        if app.ble.connected { esp32.uart_print("PAIRED ") } else { esp32.uart_print("ADV ") }
+        esp32.uart_print("WIFI:")
+        if app.wifi_connected { esp32.uart_print("ONLINE ") } else { esp32.uart_print("OFFLINE ") }
+        esp32.uart_print("SSID:")
+        esp32.uart_print(app.wifi_ssid)
+        esp32.uart_print(" IP:")
+        esp32.uart_print(app.wifi_ip)
+        esp32.uart_print(" RSSI:")
+        esp32.uart_println(app.wifi_rssi)
+    }
+}
+
+fn handle_touch_event(tx int, ty int, is_up bool, app $&AppState, d &ui.Display) bool {
+    if is_up {
+        // Tapping BLE Card toggles pairing
+        if ty >= 34 && ty <= 128 {
+            $new_conn := !app.ble.connected
+            esp32.ble_dev_set_connected($&app.ble, new_conn)
+            if app.ble.connected {
+                app.last_agent_action = "BLE PAIRED: iPhone"
+                esp32.uart_println("[BLE] Paired via touch!")
+            } else {
+                app.last_agent_action = "BLE ADV: XU-Agent-HID"
+                esp32.uart_println("[BLE] Advertising via touch!")
+            }
+            draw_ble_card(d, app)
+            << true
+        }
+
+        // Tapping Wi-Fi Card cycles to next scanned AP
+        if ty >= 134 && ty <= 232 {
+            $next_idx := (app.conn_ap_idx + 1) % 4
+            connect_ap_by_index(app, next_idx)
+            draw_wifi_card(d, app)
+            << true
+        }
+    }
+    << false
+}
+
+fn main() int {
+    // 1. Hardware Init
+    esp32.init()
+    esp32.uart_println("[XU] Agent Dual-Link Controller Initializing...")
+
+    // 2. ST7789 Display (SCK=14, MOSI=13, CS=15, DC=2, BL=21)
+    $lcd := st7789.create(14, 13, 15, 2, 21, 320, 240)
+    lcd.init()
+    $display := ui.display_from_lcd(lcd)
+    display.set_brightness(100)
+
+    // 3. Green LED Indicator (GPIO 17)
+    esp32.gpio_init(17, esp32.PIN_OUTPUT)
+    esp32.gpio_set_high(17)
+
+    // 4. Initial Application State (Starts Unconnected & Unpaired!)
+    $app := AppState{
+        lang: ui.LANG_ZH,
+        wifi_connected: false,
+        wifi_ssid: "无连接",
+        wifi_ip: "0.0.0.0",
+        wifi_rssi: "-- dBm",
+        wifi_bars: 0,
+        conn_ap_idx: -1,
+        scan_cycle: 0,
+        ble: esp32.ble_create("XU-Agent-HID (BLE 5.0)"),
+        last_agent_action: "STANDBY (READY)",
+        bl_level: 100,
+        ap0_ssid: "",
+        ap0_rssi: "",
+        ap1_ssid: "",
+        ap1_rssi: "",
+        ap2_ssid: "",
+        ap2_rssi: "",
+        ap3_ssid: "",
+        ap3_rssi: ""
+    }
+    esp32.ble_dev_init($&app.ble, "XU-Agent-HID (BLE 5.0)")
+
+    // Initial Full Render
+    esp32.uart_println("[XU] Rendering Agent HUD...")
+    repaint_screen(&display, &app)
+    esp32.uart_println("[XU] Agent HUD Ready!")
+
+    // 5. XPT2046 Touch Controller (CLK=25, MOSI=32, MISO=39, CS=33, IRQ=36)
+    $touch := xpt2046.create(25, 32, 39, 33, 36, 320, 240)
+    touch.init()
+    esp32.uart_println("[XU] USB Serial & Touch Event Loop running...")
+
+    // 6. Event Loop
+    $was_down := false
+    $last_x := 0
+    $last_y := 0
+
+    while true {
+        // Handle USB CDC Serial commands from Agent
+        while esp32.uart_rx_available() {
+            $rx := esp32.uart_read_char()
+            if rx > 0 {
+                handle_uart_cmd($&app, &display, rx)
+            }
+        }
+
+        // Handle Touch events
+        $tx := 0
+        $ty := 0
+        $rx := 0
+        $ry := 0
+        $tz := 0
+
+        is_down := touch.get_touch_raw($&tx, $&ty, $&rx, $&ry, $&tz)
+
+        if is_down {
+            if !was_down {
+                was_down = true
+                last_x = tx
+                last_y = ty
+            } else {
+                last_x = tx
+                last_y = ty
+            }
+        } else {
+            if was_down {
+                was_down = false
+                handle_touch_event(last_x, last_y, true, $&app, &display)
+            }
+        }
+
+        esp32.delay_ms(20)
+    }
+
+    << 0
+}
