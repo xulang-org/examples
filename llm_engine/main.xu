@@ -7704,7 +7704,7 @@ fn schema_has_constraints(doc &json.Doc, scn int) bool {
     if !doc.is_dict(scn) { << false }
     if doc.has(scn, "properties") || doc.has(scn, "enum") || doc.has(scn, "const") ||
        doc.has(scn, "items") || doc.has(scn, "anyOf") || doc.has(scn, "oneOf") ||
-       doc.has(scn, "allOf") || doc.has(scn, "$$ref") || doc.has(scn, "minimum") ||
+       doc.has(scn, "allOf") || doc.has(scn, "$ref") || doc.has(scn, "minimum") ||
        doc.has(scn, "maximum") || doc.has(scn, "exclusiveMinimum") || doc.has(scn, "exclusiveMaximum") ||
        doc.has(scn, "minLength") || doc.has(scn, "maxLength") || doc.has(scn, "minItems") ||
        doc.has(scn, "maxItems") || doc.has(scn, "pattern") {

@@ -9,7 +9,7 @@ fn main() int {
     }
 
     name := "Ada"
-    println("hi $name")
+    println("hi " + name)
     s := "hello"
     println(s.len)
     println(s[1:4])
