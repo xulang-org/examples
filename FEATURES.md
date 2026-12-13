@@ -152,6 +152,10 @@ xu worker(1, ch) // ✅ 启动协程
 | enum + match | [`08_enum_match`](08_enum_match) |
 | `struct@`、`#T`、`any` | [`09_generics_temp`](09_generics_temp) |
 | `xu` + `chan` | [`10_concurrency`](10_concurrency) |
+| XUN / JSON 文档、密码学、归档与 SIMD / Tensor | [`54_json_xun`](54_json_xun) · [`55_crypto_security`](55_crypto_security) · [`56_archive_compress`](56_archive_compress) · [`57_simd_tensor`](57_simd_tensor) |
+| XUM 多媒体引擎（广播级音频 DSP、零拷贝 MP4/fMP4、Metal 管线编译） | [`58_xum_audio_dsp`](58_xum_audio_dsp) · [`59_xum_mp4_container`](59_xum_mp4_container) · [`60_xum_pipeline_subtitles`](60_xum_pipeline_subtitles) |
+| Nexus 游戏引擎（并行 SoA ECS、3D NavMesh/ORCA/行为树、CSG 建模、物理与 DSP 混音） | [`61_nexus_ecs_parallel`](61_nexus_ecs_parallel) · [`62_nexus_nav_ai`](62_nexus_nav_ai) · [`63_nexus_csg_modeling`](63_nexus_csg_modeling) · [`64_nexus_physics_audio`](64_nexus_physics_audio) |
+| XuOS 操作系统（`.xex` 原生应用、Darwin/XNU 混合用户态、XuCore 能力微内核与 RV32 嵌入式） | [`65_xuos_xex_inspector`](65_xuos_xex_inspector) · [`66_xuos_hosted_app`](66_xuos_hosted_app) · [`67_xuos_darwin_mach`](67_xuos_darwin_mach) · [`68_xuos_xucore_cap`](68_xuos_xucore_cap) · [`69_xuos_embedded_rv32`](69_xuos_embedded_rv32) |
 | XACP 启动发现、stdio / TCP 控制 | [`xacp`](xacp/README.md) |
 
 使用细则见 [`USAGE.md`](USAGE.md)。

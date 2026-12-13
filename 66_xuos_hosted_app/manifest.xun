@@ -1,0 +1,10 @@
+# XuOS .xapp Application Bundle Capability Manifest
+id: "org.xulang.example.hosted"
+name: "XuOS Hosted Demo"
+name_zh: "XuOS 原生协同快路径示例"
+version: !ver 0.1.0
+entry_x64: "bin/main-x64.xex"
+kind: "cli"
+caps:
+  - "xuos.vfs.ro"
+  - "xuos.vfs.rw:/tmp"

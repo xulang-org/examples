@@ -1,0 +1,3 @@
+module: example/json_xun
+version: !ver 0.1.0
+xu: !ver 0.17.1

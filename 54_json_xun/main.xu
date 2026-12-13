@@ -1,0 +1,105 @@
+@main
+
+#encoding/json
+#encoding/xun
+#strings
+
+fn build_service_xun() string {
+    $doc := xun.new_doc()
+    root := doc.add_dict(-1, "")
+    _ := doc.add_str(root, "service", "xu-gateway")
+    _ := doc.add_scalar(root, "version", "ver", "1.4.0")
+    _ := doc.add_int(root, "workers", 8)
+    _ := doc.add_f64(root, "timeout_sec", 2.5)
+    _ := doc.add_bool(root, "tls_enabled", true)
+
+    upstreams := doc.add_list(root, "upstreams")
+    _ := doc.push_str(upstreams, "10.0.1.11:8080")
+    _ := doc.push_str(upstreams, "10.0.1.12:8080")
+    _ := doc.push_str(upstreams, "10.0.1.13:8080")
+
+    limits := doc.add_dict(root, "rate_limit")
+    _ := doc.add_int(limits, "rps", 5000)
+    _ := doc.add_int(limits, "burst", 1200)
+    << xun.encode(&doc)
+}
+
+fn xun_to_json(xun_text &string) string {
+    xd := xun.parse(xun_text)
+    if !xd.ok() {
+        println("xun parse error: " + xd.error())
+        << ""
+    }
+    r := xd.root()
+    svc := xd.as_str(xd.get(r, "service"))
+    ver_node := xd.get(r, "version")
+    ver := xd.as_str(ver_node)
+    ver_tag := xd.tag(ver_node)
+    workers := xd.as_int(xd.get(r, "workers"))
+    tls := xd.as_bool(xd.get(r, "tls_enabled"))
+
+    lim := xd.get(r, "rate_limit")
+    rps := xd.as_int(xd.get(lim, "rps"))
+    burst := xd.as_int(xd.get(lim, "burst"))
+
+    ups := xd.get(r, "upstreams")
+    up_cnt := xd.count(ups)
+
+    $sb := strings.new_byte_builder(256)
+    sb.write_str("{\"service\":" + json.quote(&svc))
+    sb.write_str(",\"version\":" + json.quote(&ver))
+    sb.write_str(",\"version_tag\":" + json.quote(&ver_tag))
+    sb.write_str(",\"workers\":" + str(workers))
+    sb.write_str(",\"tls_enabled\":" + str(tls))
+    sb.write_str(",\"upstreams\":[")
+    for i in 0:up_cnt {
+        if i > 0 { sb.write_str(",") }
+        item := xd.as_str(xd.at(ups, i))
+        sb.write_str(json.quote(&item))
+    }
+    sb.write_str("],\"rate_limit\":{\"rps\":" + str(rps) + ",\"burst\":" + str(burst) + "}}")
+    << sb.to_string()
+}
+
+fn main() int {
+    raw_xun := build_service_xun()
+    println("=== Generated XUN ===")
+    println(raw_xun)
+
+    raw_json := xun_to_json(&raw_xun)
+    if raw_json.len == 0 {
+        << 1
+    }
+
+    pretty := json.indent(&raw_json, &"", &"  ") >>> (err) {
+        println("json indent failed: " + err.msg())
+        << 1
+    }
+    println("=== Converted Pretty JSON ===")
+    println(pretty)
+
+    compact_json := json.compact(&pretty) >>> (err) {
+        println("json compact failed: " + err.msg())
+        << 1
+    }
+
+    jd := json.parse(&compact_json)
+    if !jd.ok() {
+        println("json parse failed: " + jd.error())
+        << 1
+    }
+    jr := jd.root()
+    svc_name := jd.as_string(jd.get(jr, "service")) >>> (err) { << 1 }
+    vtag := jd.as_string(jd.get(jr, "version_tag")) >>> (err) { << 1 }
+    workers := jd.as_int(jd.get(jr, "workers")) >>> (err) { << 1 }
+    lim_node := jd.get(jr, "rate_limit")
+    rps := jd.as_int(jd.get(lim_node, "rps")) >>> (err) { << 1 }
+    ups_node := jd.get(jr, "upstreams")
+
+    if svc_name != "xu-gateway" || vtag != "ver" || workers != 8 || rps != 5000 || jd.count(ups_node) != 3 {
+        println("roundtrip verification mismatch")
+        << 2
+    }
+    println("Roundtrip OK: service=" + svc_name + " tag=!" + vtag + " workers=" + str(workers) + " upstreams=" + str(jd.count(ups_node)) + " rps=" + str(rps))
+    << 0
+}

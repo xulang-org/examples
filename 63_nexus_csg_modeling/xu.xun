@@ -1,0 +1,6 @@
+module: example/nexus_csg_modeling
+version: !ver 0.1.0
+xu: !ver 0.17.1
+
+require:
+  "github.com/xulang-org/nexus": file:../../nexus

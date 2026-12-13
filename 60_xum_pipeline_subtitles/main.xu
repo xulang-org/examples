@@ -1,0 +1,121 @@
+@main
+
+#os
+#strings
+color #"github.com/xulang-org/xum/core/color"
+media #"github.com/xulang-org/xum/core/media"
+rational #"github.com/xulang-org/xum/core/rational"
+subtitle #"github.com/xulang-org/xum/format/subtitle"
+compiler #"github.com/xulang-org/xum/graph/compiler"
+dsl #"github.com/xulang-org/xum/graph/dsl"
+
+fn remove_quiet(p string) {
+    os.remove(p) >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+fn build_hdr10_source_info() media.ContainerInfo {
+    $vs := media.empty_stream(1)
+    vs.kind = media.TRACK_VIDEO
+    vs.codec = media.CODEC_HEVC
+    vs.codec_tag = "hvc1"
+    vs.width = 3840
+    vs.height = 2160
+    vs.timebase = rational.make(1, 60000)
+    vs.fps = rational.make(60, 1)
+    vs.color = color.ColorMeta{
+        primaries: color.PRI_BT2020,
+        transfer: color.TRC_PQ,
+        matrix: color.MAT_BT2020_NCL,
+        full_range: false,
+        bit_depth: 10,
+        chroma_subsampling: "4:2:0",
+        has_cll: true,
+        max_cll: 1200,
+        max_fall: 400,
+        has_mastering: true,
+        mastering_max_nits: 1000,
+        mastering_min_nits_x10000: 50,
+        explicit: true
+    }
+    vs.samples.push(media.SampleEntry{offset: 0, size: 32768, pts: 0, dts: 0, duration: 1000, is_key: true})
+    media.analyze_stream_stats($&vs)
+
+    $info := media.empty_container("master_4k_hdr10.mp4", "mp4", 32768)
+    info.streams.push(vs)
+    << info
+}
+
+fn run_demo() int {
+    // 1. 解析声明式 .xun 媒体管线并编译融合 Metal Compute Shader
+    pipeline_xun := "input: \"master_4k_hdr10.mp4\"\n" +
+        "output: \"deliver_1080p_sdr.mp4\"\n" +
+        "encode:\n" +
+        "  vcodec: \"hevc\"\n" +
+        "  quality: 0.70\n" +
+        "  bit_depth: 8\n" +
+        "  hdr: \"sdr\"\n" +
+        "  tonemap: \"bt2390\"\n" +
+        "filters:\n" +
+        "  resize: \"1080p\"\n" +
+        "  scale_filter: \"lanczos\"\n" +
+        "  exposure: 0.06\n" +
+        "  contrast: 1.05\n" +
+        "  saturation: 1.08\n" +
+        "  sharpen: 0.30\n" +
+        "  vignette: 0.15\n" +
+        "  timecode: true\n"
+
+    $spec := dsl.parse_xun_spec(&pipeline_xun) >>>
+    spec.sub_cues_text = ["XUM GPU Burn-in"]
+
+    src_info := build_hdr10_source_info()
+    plan := compiler.compile(&src_info, &spec) >>>
+
+    if plan.fused_passes != 1 || plan.dst_width != 1920 || plan.dst_height != 1080 || !strings.contains(&plan.msl_source, "kernel void") {
+        println("compiled media plan verification failed")
+        << 2
+    }
+
+    // 2. SRT -> WebVTT / ASS 多格式字幕解析与转换
+    srt_raw := "1\n" +
+        "00:00:01,250 --> 00:00:03,800\n" +
+        "<b>XUM GPU 媒体引擎</b>\n" +
+        "零拷贝单通道 Metal 融合滤镜\n\n" +
+        "2\n" +
+        "00:00:04,100 --> 00:00:06,500\n" +
+        "<i>HDR10 BT.2020 -> SDR BT.709</i>\n\n"
+
+    cues := subtitle.parse_subtitles(&srt_raw)
+    ass_text := subtitle.format_ass_with_res(&cues, 1920, 1080)
+    ass_roundtrip := subtitle.parse_subtitles(&ass_text)
+
+    srt_path := "/tmp/xum_ex60_demo.srt"
+    vtt_path := "/tmp/xum_ex60_demo.vtt"
+    os.write(srt_path + "", srt_raw) >>>
+    vtt_cnt := subtitle.convert_subtitle_file(srt_path + "", vtt_path + "", "vtt") >>>
+    vtt_text := os.read(vtt_path + "") >>>
+    remove_quiet(srt_path + "")
+    remove_quiet(vtt_path + "")
+
+    if cues.len != 2 || ass_roundtrip.len != 2 || vtt_cnt != 2 || !strings.has_prefix(&vtt_text, "WEBVTT") {
+        println("subtitle conversion verification failed")
+        << 3
+    }
+
+    println("XUM Plan: " + str(plan.src_width) + "x" + str(plan.src_height) + " (" + plan.src_color.hdr_label() + ") -> " +
+        str(plan.dst_width) + "x" + str(plan.dst_height) + " (" + plan.dst_color.hdr_label() + "), fused_passes=" + str(plan.fused_passes))
+    println("Fused Stages (" + str(plan.fused_stages.len) + "): " + strings.join(~plan.fused_stages, " -> "))
+    println("Generated Metal Compute Shader: " + str(plan.msl_source.len) + " bytes")
+    println("Subtitle Engine OK: cues=" + str(cues.len) + " SRT -> WebVTT (" + str(vtt_text.len) + "B) & 1080p ASS (" + str(ass_text.len) + "B)")
+    << 0
+}
+
+fn main() int {
+    << run_demo() >>> (err) {
+        println("xum pipeline/subtitle error: " + err.msg())
+        << 1
+    }
+}
