@@ -1,0 +1,100 @@
+@main
+
+#math
+#os
+#strconv
+beats #"github.com/xulang-org/xum/dsp/beats"
+loudness #"github.com/xulang-org/xum/dsp/loudness"
+wav #"github.com/xulang-org/xum/format/wav"
+
+fn fmt_f(v f64) string {
+    << strconv.format_float(v, 102, 2) >>> (err) {
+        _ := err
+        << "0.00"
+    }
+}
+
+fn remove_quiet(p string) {
+    os.remove(p) >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+fn synthesize_120bpm_track(sr int, dur_sec int) []f32 {
+    total_frames := sr * dur_sec
+    $pcm := []f32{}
+    pcm.reserve(total_frames * 2)
+    two_pi := 6.283185307179586
+    $beat_frames := sr / 2 // 120 BPM => 0.5s per beat
+    if beat_frames <= 0 { beat_frames = 24000 }
+
+    for f in 0:total_frames {
+        t := f64(f) / f64(sr)
+        // 在 [2.2s, 3.0s) 插入 0.8s 静音段，用于验证静音检测器
+        if t >= 2.2 && t < 3.0 {
+            pcm.push(f32(0.0))
+            pcm.push(f32(0.0))
+            ->
+        }
+        in_beat := f % beat_frames
+        bt := f64(in_beat) / f64(sr)
+        // 底鼓瞬态脉冲 (85 Hz 指数衰减) + 和弦垫音
+        kick := 0.55 * math.exp(-bt * 24.0) * math.sin(two_pi * 85.0 * bt)
+        hat := 0.12 * math.exp(-bt * 70.0) * math.sin(two_pi * 3200.0 * bt)
+        pad_l := 0.14 * math.sin(two_pi * 220.0 * t)
+        pad_r := 0.14 * math.sin(two_pi * 330.0 * t)
+        pcm.push(f32(kick + hat + pad_l))
+        pcm.push(f32(kick + hat + pad_r))
+    }
+    << pcm
+}
+
+fn main() int {
+    sr := 48000
+    ch := 2
+    $pcm := synthesize_120bpm_track(sr, 6)
+
+    // 1. WAV 写入与回读校验
+    tmp_wav := "/tmp/xum_example_58_synth.wav"
+    wav.write_wav_pcm16(tmp_wav + "", sr, ch, &pcm) >>> (err) {
+        println("wav write failed: " + err.msg())
+        << 1
+    }
+    loaded := wav.read_wav_file(tmp_wav + "") >>> (err) {
+        println("wav read failed: " + err.msg())
+        << 1
+    }
+    remove_quiet(tmp_wav + "")
+
+    if loaded.sample_rate != sr || loaded.channels != ch || loaded.samples_f32.len != pcm.len {
+        println("wav roundtrip metadata mismatch")
+        << 2
+    }
+
+    // 2. ITU-R BS.1770-4 / EBU R128 响度计量与 -14 LUFS 归一化
+    before := loudness.analyze_pcm_loudness(&pcm, sr, ch)
+    sil_spans := loudness.detect_silence_pcm(&pcm, sr, ch, -45.0, 0.4) >>> (err) {
+        println("detect_silence failed: " + err.msg())
+        << 1
+    }
+    beat_rep := beats.analyze_beats_pcm(&pcm, sr, ch, 80.0, 180.0, "synth_120bpm.wav") >>> (err) {
+        println("beats analyze failed: " + err.msg())
+        << 1
+    }
+
+    gain_db := loudness.apply_loudnorm_gain($&pcm, before.integrated_lufs, -14.0)
+    after := loudness.analyze_pcm_loudness(&pcm, sr, ch)
+
+    if sil_spans.len != 1 || math.abs(beat_rep.bpm - 120.0) > 3.0 || after.true_peak_dbtp > -0.5 {
+        println("xum audio dsp verification failed: sil=" + str(sil_spans.len) + " bpm=" + fmt_f(beat_rep.bpm))
+        << 3
+    }
+
+    println("WAV Roundtrip OK: 48kHz stereo frames=" + str(loaded.samples_f32.len / 2))
+    println("EBU R128 Before: integrated=" + fmt_f(before.integrated_lufs) + " LUFS true_peak=" + fmt_f(before.true_peak_dbtp) + " dBTP")
+    println("EBU R128 Loudnorm (-14 LUFS): gain_db=" + fmt_f(gain_db) + " -> integrated=" + fmt_f(after.integrated_lufs) + " LUFS true_peak=" + fmt_f(after.true_peak_dbtp) + " dBTP")
+    println("Silence Spans: count=" + str(sil_spans.len) + " [" + fmt_f(sil_spans[0].start_sec) + "s .. " + fmt_f(sil_spans[0].end_sec) + "s]")
+    println("Tempo & Beat Grid: bpm=" + fmt_f(beat_rep.bpm) + " beats=" + str(beat_rep.beat_count) + " downbeats=" + str(beat_rep.downbeat_count))
+    << 0
+}

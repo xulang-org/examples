@@ -1,0 +1,108 @@
+@main
+
+#math
+#simd
+#strconv
+#tensor
+
+fn fmt_f(v f64) string {
+    << strconv.format_float(v, 102, 3) >>> (err) {
+        _ := err
+        << "0.000"
+    }
+}
+
+fn main() int {
+    // 1. 128-bit SIMD 向量类型与图像/数值批量核
+    a4 := simd.f32x4_load(&[f32(1.5), f32(2.0), f32(-1.0), f32(4.0)], 0) >>> (err) { << 1 }
+    b4 := simd.f32x4_load(&[f32(2.0), f32(3.0), f32(5.0), f32(0.5)], 0) >>> (err) { << 1 }
+    c4 := simd.f32x4_splat(f32(1.0))
+    fma4 := a4.fma(b4, c4)
+    fma_sum := fma4.hsum() // (3+1) + (6+1) + (-5+1) + (2+1) = 10.0
+
+    $blk_ref := []u8{}
+    $blk_rec := []u8{}
+    for i in 0:64 {
+        v := u8((i * 3 + 16) & 255)
+        blk_ref.push(v)
+        $noisy := int(v) + ((i % 3) - 1)
+        if noisy < 0 { noisy = 0 }
+        if noisy > 255 { noisy = 255 }
+        blk_rec.push(u8(noisy))
+    }
+    sad := simd.sad_u8(&blk_ref, &blk_rec, 64) >>> (err) { << 1 }
+    psnr := simd.psnr_u8(&blk_ref, &blk_rec, 64) >>> (err) { << 1 }
+    dot64 := simd.dot_f64(&[1.0, 2.0, 3.0, 4.0, 5.0], &[2.0, 1.0, 0.5, 1.5, 2.0], 5) >>> (err) { << 1 }
+
+    if math.abs(f64(fma_sum) - 10.0) > 1e-4 || sad <= 0 || psnr < 40.0 || math.abs(dot64 - 21.5) > 1e-9 {
+        println("simd kernel verification failed")
+        << 2
+    }
+    println("SIMD OK: f32x4_fma_hsum=" + fmt_f(f64(fma_sum)) + " sad_u8=" + str(sad) + " psnr_db=" + fmt_f(psnr) + " dot_f64=" + fmt_f(dot64))
+
+    // 2. Tensor Transformer 推理与微调算子链 (seq=2, n_heads=2, head_dim=4, d_model=8)
+    $x := [f32(0.4), f32(-0.8), f32(1.2), f32(0.6), f32(-0.5), f32(0.9), f32(0.3), f32(-1.1)]
+    $w := [f32(1.0), f32(1.0), f32(1.0), f32(1.0), f32(1.0), f32(1.0), f32(1.0), f32(1.0)]
+    $normed := [f32(0), f32(0), f32(0), f32(0), f32(0), f32(0), f32(0), f32(0)]
+    tensor.rmsnorm_f32($&normed, &x, &w, 8, 1e-5)
+
+    // LoRA 低秩残差注入 (rows=8, cols=8, rank=2)
+    $lora_a := []f32{}
+    $lora_b := []f32{}
+    for i in 0:16 {
+        lora_a.push(f32(i - 8) * f32(0.05))
+        lora_b.push(f32(8 - i) * f32(0.04))
+    }
+    tensor.lora_add_f32($&normed, &x, &lora_a, &lora_b, 8, 8, 2, f32(0.5))
+
+    // RoPE 旋转位置编码 + 2-token 因果多头 SDPA
+    $q := []f32{}
+    $k := []f32{}
+    $v := []f32{}
+    for t in 0:2 {
+        $tok := []f32{}
+        for d in 0:8 {
+            tok.push(normed[d] * f32(1.0 + 0.2 * f64(t)))
+        }
+        tensor.rope_f32($&tok, 2, 4, t + 1, 10000.0)
+        for d in 0:8 {
+            q.push(tok[d])
+            k.push(tok[d] * f32(0.9))
+            v.push(f32(d + 1) * f32(0.25) + f32(t) * f32(0.5))
+        }
+    }
+    $attn_out := []f32{}
+    for _ in 0:16 { attn_out.push(f32(0)) }
+    tensor.mha_sdpa_f32($&attn_out, &q, &k, &v, 2, 2, 2, 4, true)
+
+    // SwiGLU FFN + 32 维 Q8_0 量化 + AdamW 参数更新步
+    $ffn_out := [f32(0), f32(0), f32(0), f32(0)]
+    tensor.swiglu_f32(
+        $&ffn_out,
+        &[attn_out[8], attn_out[9], attn_out[10], attn_out[11]],
+        &[attn_out[12], attn_out[13], attn_out[14], attn_out[15]],
+        4
+    )
+
+    $vec32 := []f32{}
+    $q8_vals := []i8{}
+    $q8_scales := [f32(0)]
+    for i in 0:32 {
+        vec32.push(f32(i - 16) * f32(0.125))
+        q8_vals.push(i8(0))
+    }
+    tensor.quantize_q8_0(&vec32, $&q8_vals, $&q8_scales, 32)
+
+    $param := [f32(1.0), f32(-0.5), f32(0.25), f32(0.8)]
+    grad := [f32(0.2), f32(-0.1), f32(0.05), f32(0.3)]
+    $m_st := [f32(0), f32(0), f32(0), f32(0)]
+    $v_st := [f32(0), f32(0), f32(0), f32(0)]
+    tensor.adamw_step_f32($&param, &grad, $&m_st, $&v_st, 4, f32(0.01), f32(0.9), f32(0.999), f32(1e-8), f32(0.01), 1)
+
+    if q8_scales[0] <= f32(0) || !(param[0] < f32(1.0)) {
+        println("tensor kernel verification failed")
+        << 3
+    }
+    println("Tensor OK: sdpa_tok1_h0=" + fmt_f(f64(attn_out[8])) + " swiglu0=" + fmt_f(f64(ffn_out[0])) + " q8_scale=" + fmt_f(f64(q8_scales[0])) + " adamw_p0=" + fmt_f(f64(param[0])))
+    << 0
+}

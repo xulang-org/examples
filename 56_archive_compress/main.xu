@@ -1,0 +1,111 @@
+@main
+
+#archive/tar
+#compress/gzip
+#crypto/sha256
+
+fn inspect_one_tar_entry(tr $&tar.Reader, pax_tag $&string) int {
+    entry := tr.next() >>> (err) {
+        if err.msg() == "EOF" {
+            << 0
+        }
+        println("tar next error: " + err.msg())
+        << -1
+    }
+    println("  entry: " + entry.name + " (" + str(entry.size) + " bytes)")
+    for rec in entry.pax_records {
+        if rec.key == "XULANG.bundle" {
+            *pax_tag = rec.value
+        }
+    }
+    << 1
+}
+
+fn main() int {
+    $tw := tar.new_writer()
+    _ := tw.write_dir(&"release/", 493) >>> (err) {
+        println("tar write_dir failed: " + err.msg())
+        << 1
+    }
+
+    manifest_body := "module: demo/bundle\nversion: !ver 1.2.0\n"
+    _ := tw.write_file(&"release/xu.xun", &manifest_body, 420) >>> (err) {
+        println("tar write_file failed: " + err.msg())
+        << 1
+    }
+
+    // 带 UTF-8 名称与自定义 PAX 记录的条目
+    $readme_hdr := tar.new_header()
+    readme_hdr.name = "release/说明-README.md"
+    readme_body := "# Xu 发布归档包\n包含 PAX 扩展头与 GZIP RFC1952 校验。\n"
+    readme_hdr.size = readme_body.len
+    readme_hdr.mode = 420
+    readme_hdr.typeflag = tar.TYPE_REG
+    readme_hdr.format = tar.FORMAT_PAX
+    readme_hdr.uname = "xulang"
+    readme_hdr.gname = "engineering"
+    readme_hdr.pax_records.push(tar.PaxRecord{key: "XULANG.bundle", value: "core-sdk"})
+
+    _ := tw.write_header(&readme_hdr, &readme_body) >>> (err) {
+        println("tar write_header failed: " + err.msg())
+        << 1
+    }
+    _ := tw.close() >>> (err) {
+        println("tar close failed: " + err.msg())
+        << 1
+    }
+
+    tar_bytes := tw.bytes()
+    orig_sha := sha256.sum256(tar_bytes + "")
+
+    $gw := gzip.new_writer_level(9) >>> (err) {
+        println("gzip writer failed: " + err.msg())
+        << 1
+    }
+    gw.set_name("release-bundle.tar")
+    gw.set_comment("Xu tar+gzip bundle")
+    _ := gw.write(&tar_bytes) >>> (err) {
+        println("gzip write failed: " + err.msg())
+        << 1
+    }
+    gw.close() >>> (err) {
+        println("gzip close failed: " + err.msg())
+        << 1
+    }
+    tgz_bytes := gw.bytes()
+
+    // 读取 GZIP 头部与解压验证
+    $gr := gzip.new_reader(tgz_bytes + "") >>> (err) {
+        println("gzip reader failed: " + err.msg())
+        << 1
+    }
+    ghdr := gr.header() >>> (err) {
+        println("gzip header failed: " + err.msg())
+        << 1
+    }
+    unpacked_tar := gr.read_all() >>> (err) {
+        println("gzip read_all failed: " + err.msg())
+        << 1
+    }
+    if sha256.sum256(unpacked_tar + "") != orig_sha {
+        println("tar sha256 mismatch after gunzip")
+        << 2
+    }
+
+    $tr := tar.new_reader(&unpacked_tar)
+    $entries := 0
+    $pax_tag := ""
+    while true {
+        st := inspect_one_tar_entry($&tr, $&pax_tag)
+        if st < 0 { << 2 }
+        if st == 0 { <- }
+        entries += 1
+    }
+
+    if entries != 3 || pax_tag != "core-sdk" || ghdr.name != "release-bundle.tar" {
+        println("archive verification failed")
+        << 3
+    }
+    println("Archive OK: tar=" + str(tar_bytes.len) + "B -> tgz=" + str(tgz_bytes.len) + "B gzip_name=" + ghdr.name + " pax=" + pax_tag)
+    << 0
+}

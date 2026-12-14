@@ -1,0 +1,396 @@
+@main
+
+#crypto/sha256
+#os
+#strings
+
+const XEX_MAGIC = 0x00584558 // "XEX\0"
+const XEX_VERSION = 1
+const XEX_ABI_XUCORE = 0x03000000
+
+const XEX_FLAG_PIE = 1
+const XEX_FLAG_WX_STRICT = 2
+const XEX_FLAG_SIGNED = 4
+
+const XEX_SEG_TEXT = 1
+const XEX_SEG_DATA = 3
+
+const XEX_PERM_R = 1
+const XEX_PERM_W = 2
+const XEX_PERM_X = 4
+
+const RIGHT_READ = 1
+const RIGHT_WRITE = 2
+const RIGHT_TRANSFER = 4
+const RIGHT_WAIT = 8
+const RIGHT_MAP = 16
+const RIGHT_DUP = 32
+const RIGHT_ALL = 63
+
+const KERR_OK = 0
+const KERR_BAD_HANDLE = -3
+const KERR_ACCESS_DENIED = -4
+
+struct XexReport {
+    arch int
+    flags int
+    entry_rva int
+    seg_count int
+    reloc_count int
+    hash_pages int
+}
+
+fn put_u16_le(buf $&[]u8, off int, v int) {
+    buf[off] = u8(v & 255)
+    buf[off + 1] = u8((v >> 8) & 255)
+}
+
+fn put_u32_le(buf $&[]u8, off int, v int) {
+    buf[off] = u8(v & 255)
+    buf[off + 1] = u8((v >> 8) & 255)
+    buf[off + 2] = u8((v >> 16) & 255)
+    buf[off + 3] = u8((v >> 24) & 255)
+}
+
+fn put_u64_le(buf $&[]u8, off int, v int) {
+    put_u32_le(buf, off, v & 0xFFFFFFFF)
+    put_u32_le(buf, off + 4, (v >> 32) & 0xFFFFFFFF)
+}
+
+fn rd_u16_le(b &[]u8, off int) int {
+    << int(b[off]) | (int(b[off + 1]) << 8)
+}
+
+fn rd_u32_le(b &[]u8, off int) int {
+    << int(b[off]) | (int(b[off + 1]) << 8) | (int(b[off + 2]) << 16) | (int(b[off + 3]) << 24)
+}
+
+fn rd_u64_le(b &[]u8, off int) int {
+    lo := rd_u32_le(b, off) & 0xFFFFFFFF
+    hi := rd_u32_le(b, off + 4) & 0xFFFFFFFF
+    << lo | (hi << 32)
+}
+
+fn page_sha256_raw(img &[]u8, off int) string {
+    $sb := strings.new_byte_builder(4096)
+    for i in 0:4096 {
+        sb.write_byte(int(img[off + i]))
+    }
+    << sha256.sum256_bytes(sb.to_string())
+}
+
+fn build_signed_demo_xex() []u8 {
+    // 布局: [0..4096) Header+Segs+Relocs+Hashes, [4096..8192) TEXT 4K, [8192..12288) DATA 4K
+    $img := []u8{}
+    img.resize_zero(12288)
+
+    // Fill TEXT page (x86_64 prologue +XU_SYS_EXIT stub) & DATA page
+    img[4096] = u8(0x55)
+    img[4097] = u8(0x48)
+    img[4098] = u8(0x89)
+    img[4099] = u8(0xE5)
+    img[4100] = u8(0xC3)
+    banner := "XUOS-XEX-SIGNED-DATA-SEGMENT!"
+    for i in 0:banner.len {
+        img[8192 + i] = u8(banner[i] & 255)
+    }
+
+    seg_off := 128
+    reloc_off := 224 // 128 + 2 * 48
+    hash_off := 240  // 224 + 1 * 16
+
+    // 128-byte XEX v1 Header
+    put_u32_le($&img, 0, XEX_MAGIC)
+    put_u16_le($&img, 4, XEX_VERSION)
+    put_u16_le($&img, 6, 1) // XEX_ARCH_X86_64
+    put_u32_le($&img, 8, XEX_ABI_XUCORE)
+    put_u32_le($&img, 12, XEX_FLAG_PIE | XEX_FLAG_WX_STRICT | XEX_FLAG_SIGNED)
+    put_u64_le($&img, 16, 4096) // entry_rva inside TEXT
+    put_u32_le($&img, 24, 64)   // stack_pages (256 KiB)
+    put_u32_le($&img, 36, 1)    // min_ver
+    put_u32_le($&img, 40, seg_off)
+    put_u16_le($&img, 44, 2)    // seg_count = 2
+    put_u16_le($&img, 46, 0)    // cap_count = 0
+    put_u32_le($&img, 48, reloc_off)
+    put_u32_le($&img, 52, reloc_off)
+    put_u32_le($&img, 56, 1)    // 1 PIE relocation
+    put_u32_le($&img, 60, hash_off)
+    put_u32_le($&img, 64, 2)    // 2 per-page SHA-256 digests
+    img[68] = u8(12)            // 4 KiB page_shift (2^12)
+
+    // Segment 0: TEXT (R|X, RVA 0x1000, file_off 0x1000, 4096B)
+    put_u32_le($&img, seg_off + 0, XEX_SEG_TEXT)
+    put_u32_le($&img, seg_off + 4, XEX_PERM_R | XEX_PERM_X)
+    put_u64_le($&img, seg_off + 8, 4096)
+    put_u64_le($&img, seg_off + 16, 4096)
+    put_u64_le($&img, seg_off + 24, 4096)
+    put_u64_le($&img, seg_off + 32, 4096)
+    put_u64_le($&img, seg_off + 40, 4096)
+
+    // Segment 1: DATA (R|W, RVA 0x2000, file_off 0x2000, 4096B)
+    s1 := seg_off + 48
+    put_u32_le($&img, s1 + 0, XEX_SEG_DATA)
+    put_u32_le($&img, s1 + 4, XEX_PERM_R | XEX_PERM_W)
+    put_u64_le($&img, s1 + 8, 8192)
+    put_u64_le($&img, s1 + 16, 4096)
+    put_u64_le($&img, s1 + 24, 8192)
+    put_u64_le($&img, s1 + 32, 4096)
+    put_u64_le($&img, s1 + 40, 4096)
+
+    // Relocation 0: patch DATA+64 -> TEXT+0
+    put_u64_le($&img, reloc_off + 0, 8192 + 64)
+    put_u64_le($&img, reloc_off + 8, 4096)
+
+    // Per-4KiB page SHA-256 digests
+    d0 := page_sha256_raw(&img, 4096)
+    d1 := page_sha256_raw(&img, 8192)
+    for i in 0:32 {
+        img[hash_off + i] = u8(d0[i] & 255)
+        img[hash_off + 32 + i] = u8(d1[i] & 255)
+    }
+    << img
+}
+
+fn validate_xex_image(img &[]u8, out $&XexReport) bool {
+    if img.len < 128 { << false }
+    magic := rd_u32_le(img, 0)
+    ver := rd_u16_le(img, 4)
+    arch := rd_u16_le(img, 6)
+    abi := rd_u32_le(img, 8)
+    flags := rd_u32_le(img, 12)
+    entry_rva := rd_u64_le(img, 16)
+    seg_off := rd_u32_le(img, 40)
+    seg_count := rd_u16_le(img, 44)
+    reloc_count := rd_u32_le(img, 56)
+    hash_off := rd_u32_le(img, 60)
+    hash_pages := rd_u32_le(img, 64)
+    page_shift := int(img[68])
+
+    if magic != XEX_MAGIC || ver != XEX_VERSION || abi != XEX_ABI_XUCORE || page_shift != 12 {
+        << false
+    }
+    if seg_count <= 0 || seg_count > 16 || seg_off < 128 || seg_off + seg_count * 48 > img.len {
+        << false
+    }
+
+    $entry_exec := false
+    $prev_end := 0
+    $hash_idx := 0
+    for si in 0:seg_count {
+        base := seg_off + si * 48
+        sflags := rd_u32_le(img, base + 4)
+        vaddr := rd_u64_le(img, base + 8)
+        memsz := rd_u64_le(img, base + 16)
+        foff := rd_u64_le(img, base + 24)
+        fsz := rd_u64_le(img, base + 32)
+
+        // Strict W^X & zero-page guard enforcement
+        if (sflags & (XEX_PERM_W | XEX_PERM_X)) == (XEX_PERM_W | XEX_PERM_X) { << false }
+        if vaddr < 4096 || (vaddr & 4095) != 0 || (foff & 4095) != 0 { << false }
+        if fsz > memsz || memsz <= 0 || foff + fsz > img.len || vaddr < prev_end { << false }
+        prev_end = vaddr + ((memsz + 4095) / 4096) * 4096
+
+        if (sflags & XEX_PERM_X) != 0 && entry_rva >= vaddr && entry_rva < vaddr + memsz {
+            entry_exec = true
+        }
+        if (flags & XEX_FLAG_SIGNED) != 0 {
+            pages := (fsz + 4095) / 4096
+            for p in 0:pages {
+                if hash_idx >= hash_pages || foff + (p + 1) * 4096 > img.len { << false }
+                got := page_sha256_raw(img, foff + p * 4096)
+                doff := hash_off + hash_idx * 32
+                if doff + 32 > img.len { << false }
+                for k in 0:32 {
+                    if int(img[doff + k]) != (got[k] & 255) { << false }
+                }
+                hash_idx += 1
+            }
+        }
+    }
+    if !entry_exec { << false }
+    if (flags & XEX_FLAG_SIGNED) != 0 && hash_idx != hash_pages { << false }
+
+    out.arch = arch
+    out.flags = flags
+    out.entry_rva = entry_rva
+    out.seg_count = seg_count
+    out.reloc_count = reloc_count
+    out.hash_pages = hash_pages
+    << true
+}
+
+// ===== Capability HandleTable Monotonic Rights Attenuation Model =====
+
+struct CapEntry {
+    alive bool
+    obj_id int
+    rights int
+}
+
+struct CapTable {
+    slots []CapEntry
+}
+
+fn new_cap_table() CapTable {
+    << CapTable{slots: [CapEntry{alive: false, obj_id: 0, rights: 0}]}
+}
+
+fn (t $&CapTable) insert(obj_id int, rights int) int {
+    id := t.slots.len
+    t.slots.push(CapEntry{alive: true, obj_id: obj_id, rights: rights})
+    << id
+}
+
+fn (t $&CapTable) dup_attenuate(h int, new_rights int) int {
+    if h <= 0 || h >= t.slots.len || !t.slots[h].alive { << KERR_BAD_HANDLE }
+    cur := t.slots[h].rights
+    if (cur & RIGHT_DUP) == 0 { << KERR_ACCESS_DENIED }
+    // Monotonicity invariant: new_rights MUST be a subset of cur!
+    if (new_rights & (cur ^ RIGHT_ALL)) != 0 { << KERR_ACCESS_DENIED }
+    << t.insert(t.slots[h].obj_id, new_rights)
+}
+
+fn (t &CapTable) check_access(h int, required int) int {
+    if h <= 0 || h >= t.slots.len || !t.slots[h].alive { << KERR_BAD_HANDLE }
+    if (t.slots[h].rights & required) != required { << KERR_ACCESS_DENIED }
+    << KERR_OK
+}
+
+// ===== XUNP v1 CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF) =====
+
+fn xunp_crc16(crc_in int, s &string) int {
+    $crc := crc_in & 65535
+    for i in 0:s.len {
+        b := s[i] & 255
+        crc = (crc ^ (b << 8)) & 65535
+        for _ in 0:8 {
+            if (crc & 32768) != 0 {
+                crc = ((crc << 1) ^ 0x1021) & 65535
+            } else {
+                crc = (crc << 1) & 65535
+            }
+        }
+    }
+    << crc
+}
+
+fn xunp_pack(op int, seq int, flags int, payload &string) string {
+    $hdr := strings.new_byte_builder(10)
+    hdr.write_byte(0x58) // 'X'
+    hdr.write_byte(0x55) // 'U'
+    hdr.write_byte(1)    // v1
+    hdr.write_byte(op & 255)
+    hdr.write_byte(seq & 255)
+    hdr.write_byte((seq >> 8) & 255)
+    hdr.write_byte(flags & 255)
+    hdr.write_byte((flags >> 8) & 255)
+    hdr.write_byte(payload.len & 255)
+    hdr.write_byte((payload.len >> 8) & 255)
+    h10 := hdr.to_string()
+    $crc := xunp_crc16(0xFFFF, &h10)
+    if payload.len > 0 {
+        crc = xunp_crc16(crc, payload)
+    }
+    $out := strings.new_byte_builder(12 + payload.len)
+    out.write_str(h10)
+    out.write_byte(crc & 255)
+    out.write_byte((crc >> 8) & 255)
+    out.write_str(*payload)
+    << out.to_string()
+}
+
+fn xunp_verify_and_extract(frame &string) string {
+    if frame.len < 12 { << "" }
+    if (frame[0] & 255) != 0x58 || (frame[1] & 255) != 0x55 || (frame[2] & 255) != 1 { << "" }
+    plen := (frame[8] & 255) | ((frame[9] & 255) << 8)
+    if frame.len != 12 + plen { << "" }
+    exp := (frame[10] & 255) | ((frame[11] & 255) << 8)
+    h10 := (*frame)[0:10]
+    pay := (*frame)[12:12 + plen]
+    $calc := xunp_crc16(0xFFFF, &h10)
+    if plen > 0 { calc = xunp_crc16(calc, &pay) }
+    if calc != exp { << "" }
+    << pay
+}
+
+fn inspect_external_xex(path string) int {
+    raw := os.read(path + "") >>> (err) {
+        println("failed to read " + path + ": " + err.msg())
+        << 1
+    }
+    $bytes := []u8{}
+    bytes.reserve(raw.len)
+    for i in 0:raw.len {
+        bytes.push(u8(raw[i] & 255))
+    }
+    $rep := XexReport{arch: 0, flags: 0, entry_rva: 0, seg_count: 0, reloc_count: 0, hash_pages: 0}
+    if !validate_xex_image(&bytes, $&rep) {
+        println("XEX validation FAILED for " + path)
+        << 2
+    }
+    println("Verified XuOS .xex binary: " + path + " (" + str(bytes.len) + "B, arch=" + str(rep.arch) +
+        ", segs=" + str(rep.seg_count) + ", relocs=" + str(rep.reloc_count) +
+        ", sha256_pages=" + str(rep.hash_pages) + ", W^X=OK)")
+    << 0
+}
+
+fn main() int {
+    args := os.args()
+    if args.len >= 2 {
+        rc := inspect_external_xex(args[1] + "")
+        if rc != 0 { << rc }
+    }
+
+    // 1. 构建并校验带逐页 SHA-256 签名的 .xex 镜像 + 负向安全测试
+    $xex_img := build_signed_demo_xex()
+    $rep := XexReport{arch: 0, flags: 0, entry_rva: 0, seg_count: 0, reloc_count: 0, hash_pages: 0}
+    if !validate_xex_image(&xex_img, $&rep) {
+        println("signed demo xex validation failed")
+        << 1
+    }
+
+    // 篡改 TEXT 页 1 字节 -> 逐页 SHA-256 必须拒绝
+    xex_img[4100] = u8(0x90)
+    $bad_rep := XexReport{arch: 0, flags: 0, entry_rva: 0, seg_count: 0, reloc_count: 0, hash_pages: 0}
+    tamper_rejected := !validate_xex_image(&xex_img, $&bad_rep)
+    xex_img[4100] = u8(0xC3)
+
+    // 注入 W|X 同时置位段 -> W^X 检查必须拒绝
+    put_u32_le($&xex_img, 128 + 4, XEX_PERM_R | XEX_PERM_W | XEX_PERM_X)
+    wx_rejected := !validate_xex_image(&xex_img, $&bad_rep)
+    if !tamper_rejected || !wx_rejected {
+        println("xex negative security check failed")
+        << 2
+    }
+
+    // 2. XuCore 能力句柄单调权限衰减验证
+    $ht := new_cap_table()
+    vmo_rw := ht.insert(101, RIGHT_ALL)
+    vmo_ro := ht.dup_attenuate(vmo_rw, RIGHT_READ | RIGHT_MAP | RIGHT_DUP)
+    write_on_ro := ht.check_access(vmo_ro, RIGHT_WRITE)
+    escalate_attempt := ht.dup_attenuate(vmo_ro, RIGHT_READ | RIGHT_WRITE)
+    forged_handle := ht.check_access(9999, RIGHT_READ)
+    if vmo_ro <= 0 || write_on_ro != KERR_ACCESS_DENIED || escalate_attempt != KERR_ACCESS_DENIED || forged_handle != KERR_BAD_HANDLE {
+        println("capability attenuation invariant failed")
+        << 3
+    }
+
+    // 3. XUNP v1 CRC-16/CCITT-FALSE 协议组帧与篡改丢弃验证
+    payload := "XUNP-SQPOLL-TCP-SYN:10.0.2.15:9053"
+    frame := xunp_pack(0x31, 108, 0x31, &payload)
+    unpacked := xunp_verify_and_extract(&frame)
+    $corrupt := frame + ""
+    corrupt_mut := corrupt[0:14] + "!" + corrupt[15:corrupt.len]
+    corrupt_rejected := xunp_verify_and_extract(&corrupt_mut).len == 0
+    if unpacked != payload || !corrupt_rejected {
+        println("xunp crc16 verification failed")
+        << 4
+    }
+
+    println("XuOS .xex Validator OK: segs=" + str(rep.seg_count) + " sha256_pages=" + str(rep.hash_pages) +
+        " tamper_reject=" + str(tamper_rejected) + " wx_reject=" + str(wx_rejected))
+    println("XuCore Capability Table OK: ro_dup_h=" + str(vmo_ro) +
+        " write_deny=" + str(write_on_ro) + " escalate_deny=" + str(escalate_attempt) + " forged_deny=" + str(forged_handle))
+    println("XuOS XUNP v1 CRC-16 OK: frame_bytes=" + str(frame.len) + " bitflip_reject=" + str(corrupt_rejected))
+    << 0
+}

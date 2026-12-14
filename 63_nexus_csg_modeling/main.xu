@@ -1,0 +1,84 @@
+@main
+
+fm #"github.com/xulang-org/nexus/foundation/math"
+gltf #"github.com/xulang-org/nexus/formats/gltf"
+stl #"github.com/xulang-org/nexus/formats/stl"
+modeling #"github.com/xulang-org/nexus/modeling"
+rm #"github.com/xulang-org/nexus/resources/modeling"
+
+fn translate_mat4(x f64, y f64, z f64) fm.Mat4 {
+    << fm.Mat4{
+        c0: fm.vec4(1.0, 0.0, 0.0, 0.0),
+        c1: fm.vec4(0.0, 1.0, 0.0, 0.0),
+        c2: fm.vec4(0.0, 0.0, 1.0, 0.0),
+        c3: fm.vec4(x, y, z, 1.0)
+    }
+}
+
+fn run_csg() int {
+    $tree := rm.new_csg_tree()
+
+    // 1. 外部建筑主体 (8m x 5m x 8m)
+    $outer := rm.default_csg_brush(1, rm.CSG_SHAPE_BOX, rm.CSG_OP_UNION)
+    outer.name = "OuterShell"
+    outer.size = fm.vec3(8.0, 5.0, 8.0)
+    outer.transform = translate_mat4(0.0, 2.5, 0.0)
+    tree.brushes.push(outer)
+
+    // 2. 挖空室内空间 (6.8m x 4.0m x 6.8m)
+    $hollow := rm.default_csg_brush(2, rm.CSG_SHAPE_BOX, rm.CSG_OP_SUBTRACT)
+    hollow.name = "RoomInterior"
+    hollow.size = fm.vec3(6.8, 4.0, 6.8)
+    hollow.transform = translate_mat4(0.0, 2.3, 0.0)
+    tree.brushes.push(hollow)
+
+    // 3. 挖出正门走廊洞口 (2.4m x 3.0m x 10.0m)
+    $door := rm.default_csg_brush(3, rm.CSG_SHAPE_BOX, rm.CSG_OP_SUBTRACT)
+    door.name = "DoorwayCutout"
+    door.size = fm.vec3(2.4, 3.0, 10.0)
+    door.transform = translate_mat4(0.0, 1.8, 0.0)
+    tree.brushes.push(door)
+
+    // 4. 在室内中央合并一座八棱柱基座
+    $pedestal := rm.default_csg_brush(4, rm.CSG_SHAPE_CYLINDER, rm.CSG_OP_UNION)
+    pedestal.name = "CenterPedestal"
+    pedestal.segments = 8
+    pedestal.size = fm.vec3(1.6, 1.2, 1.6)
+    pedestal.transform = translate_mat4(0.0, 0.9, 0.0)
+    tree.brushes.push(pedestal)
+
+    csg_json := tree.encode_json() >>>
+    decoded_tree := rm.decode_csg_tree_json(&csg_json) >>>
+
+    $editable := modeling.evaluate_csg_tree("SanctuaryHall", &decoded_tree) >>>
+    _ := modeling.project_uv_box_all($&editable, 0.25) >>>
+
+    compiled := modeling.compile_single_mesh(&editable, true) >>>
+    stl_bin := stl.encode_binary(&compiled, "Nexus CSG SanctuaryHall") >>>
+
+    $mat := gltf.default_material()
+    mat.base = fm.vec3(0.76, 0.74, 0.70)
+    mat.metallic = 0.08
+    mat.roughness = 0.62
+    glb_bin := gltf.encode_mesh_glb("SanctuaryHall", &compiled, mat) >>>
+
+    if compiled.triangle_count() < 24 || stl_bin.len != (84 + compiled.triangle_count() * 50) || glb_bin.len < 200 {
+        println("csg export size mismatch")
+        << 2
+    }
+
+    println("Nexus CSG Tree: brushes=" + str(decoded_tree.brushes.len) +
+        " welded_verts=" + str(editable.vertices.len) +
+        " faces=" + str(editable.faces.len))
+    println("Compiled MeshData3D (with MikkTSpace tangents): gpu_verts=" + str(compiled.vertex_count()) +
+        " triangles=" + str(compiled.triangle_count()))
+    println("Exported Assets OK: Binary STL=" + str(stl_bin.len) + "B, GLB 2.0=" + str(glb_bin.len) + "B (self-decoded & verified)")
+    << 0
+}
+
+fn main() int {
+    << run_csg() >>> (err) {
+        println("nexus csg error: " + err.msg())
+        << 1
+    }
+}

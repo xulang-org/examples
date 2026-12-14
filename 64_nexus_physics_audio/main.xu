@@ -1,0 +1,111 @@
+@main
+
+#math
+#strconv
+mixer #"github.com/xulang-org/nexus/audio/mixer"
+fm #"github.com/xulang-org/nexus/foundation/math"
+physics3d #"github.com/xulang-org/nexus/physics3d"
+pcm #"github.com/xulang-org/nexus/resources/audio"
+
+fn fmt_f(v f64) string {
+    << strconv.format_float(v, 102, 2) >>> (err) {
+        _ := err
+        << "0.00"
+    }
+}
+
+fn synth_impact_clip(rate int, freq_hz f64, decay f64) pcm.Clip {
+    frames := 2400 // 50ms @ 48kHz
+    $samples := []int{}
+    samples.reserve(frames)
+    two_pi := 6.283185307179586
+    for i in 0:frames {
+        t := f64(i) / f64(rate)
+        env := math.exp(-t * decay)
+        sig := env * (0.75 * math.sin(two_pi * freq_hz * t) + 0.25 * math.sin(two_pi * freq_hz * 2.4 * t))
+        $s16 := int(math.round_to_even(sig * 26000.0))
+        if s16 > 32767 { s16 = 32767 }
+        if s16 < -32768 { s16 = -32768 }
+        samples.push(s16)
+    }
+    << pcm.pcm16(rate, 1, samples) >>>
+}
+
+fn run_physics_audio() int {
+    // 1. 构建 3D 场景静态碰撞体：地板、侧墙与两根掩体柱
+    solids := [
+        fm.Aabb3{minimum: fm.vec3(-20.0, -1.0, -20.0), maximum: fm.vec3(20.0, 0.0, 20.0)},
+        fm.Aabb3{minimum: fm.vec3(4.0, 0.0, -10.0), maximum: fm.vec3(5.0, 4.0, 10.0)},
+        fm.Aabb3{minimum: fm.vec3(1.5, 0.0, -0.5), maximum: fm.vec3(2.2, 2.5, 0.5)},
+        fm.Aabb3{minimum: fm.vec3(6.5, 0.0, -1.0), maximum: fm.vec3(7.5, 3.0, 1.0)}
+    ]
+
+    // 角色从空中斜向冲向 X=4.0 的墙壁并落地沿 Z 轴滑行
+    $player := fm.Aabb3{
+        minimum: fm.vec3(2.6, 0.35, 1.0),
+        maximum: fm.vec3(3.4, 2.15, 1.8)
+    }
+    slide := physics3d.move_and_slide(player, fm.vec3(1.8, -0.8, 2.5), &solids) >>>
+
+    // 从原点向 +X 发射穿透检测射线，依次命中近柱、侧墙与远柱
+    hits := physics3d.raycast_all(fm.vec3(0.0, 1.2, 0.0), fm.vec3(1.0, 0.0, 0.0), 15.0, &solids) >>>
+
+    if !slide.on_floor || !slide.on_wall || math.abs(slide.travelled.z - 2.5) > 1e-6 || hits.len != 3 {
+        println("physics3d verification failed: hits=" + str(hits.len))
+        << 2
+    }
+
+    // 2. 构建 48 kHz 16-Voice 分层 DSP 混音器，由物理碰撞与射线命中驱动发声
+    $mx := mixer.new_mixer(48000, 16) >>>
+    sfx_bus := mx.add_bus(0, "PhysicsSFX", 1.15) >>>
+    _ := mx.enable_bus_lowpass(sfx_bus, 5200.0, 0.85) >>>
+    _ := mx.enable_bus_delay(sfx_bus, 0.035, 0.38, 0.28) >>>
+    _ := mx.enable_bus_reverb(sfx_bus, 0.65, 0.35, 0.30) >>>
+    // 主总线前瞻软拐点限幅器 (-3.0 dBFS 阈值, -0.3 dBFS 天花板)
+    _ := mx.enable_bus_limiter(0, -3.0, -0.3, 60.0) >>>
+
+    thud_clip := mx.add_clip(synth_impact_clip(48000, 110.0, 28.0) >>>) >>>
+    ping_clip := mx.add_clip(synth_impact_clip(48000, 880.0, 40.0) >>>) >>>
+
+    if slide.on_floor {
+        _ := mx.play(thud_clip, sfx_bus, 1.25, -0.20, false) >>>
+    }
+    for i in 0:hits.len {
+        pan := -0.4 + f64(i) * 0.4
+        vid := mx.play(ping_clip, sfx_bus, 1.10 - f64(i) * 0.2, pan, false) >>>
+        _ := mx.set_pitch(vid, 1.0 + f64(i) * 0.18) >>>
+        _ := mx.set_binaural(vid, (i - 1) * 14, 0.95, 0.90, 4800.0, 4200.0) >>>
+    }
+
+    rendered := mx.render(2048) >>>
+    $peak := 0
+    $energy := 0
+    for s in rendered {
+        $a := s
+        if a < 0 { a = -a }
+        if a > peak { peak = a }
+        energy += a
+    }
+    gr_db := mx.bus_limiter_gain_reduction_db(0) >>>
+
+    if rendered.len != 4096 || peak <= 500 || peak > 32767 || energy <= 0 {
+        println("mixer render verification failed: peak=" + str(peak))
+        << 3
+    }
+
+    println("Physics3D move_and_slide: collisions=" + str(slide.collisions) +
+        " on_floor=" + str(slide.on_floor) + " on_wall=" + str(slide.on_wall) +
+        " slid_dz=" + fmt_f(slide.travelled.z) + "m")
+    println("Physics3D raycast_all: hits=" + str(hits.len) +
+        " d0=" + fmt_f(hits[0].distance) + "m -> d1=" + fmt_f(hits[1].distance) + "m -> d2=" + fmt_f(hits[2].distance) + "m")
+    println("Nexus DSP Mixer (Biquad + Delay + Reverb + Lookahead Limiter): stereo_samples=" + str(rendered.len) +
+        " peak_pcm16=" + str(peak) + " limiter_gr_db=" + fmt_f(gr_db))
+    << 0
+}
+
+fn main() int {
+    << run_physics_audio() >>> (err) {
+        println("nexus physics/audio error: " + err.msg())
+        << 1
+    }
+}

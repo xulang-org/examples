@@ -1177,7 +1177,7 @@ fn unescape_json_ptr_seg(seg &string) string {
 fn resolve_json_pointer(doc &json.Doc, root int, ptr &string) int {
     if *ptr == "#" || *ptr == "" { << root }
     if ptr.len < 2 || (*ptr)[0] != 35 || (*ptr)[1] != 47 {
-        >> errors.new("json_schema: unsupported $$ref URI: " + (*ptr))
+        >> errors.new("json_schema: unsupported $ref URI: " + (*ptr))
     }
     $cur := root
     $st := 2
@@ -1188,14 +1188,14 @@ fn resolve_json_pointer(doc &json.Doc, root int, ptr &string) int {
                 cur = doc.get(cur, seg + "") >>>
             } else if doc.is_list(cur) {
                 idx := strconv.atoi(&seg) >>> (_) {
-                    >> errors.new("json_schema: invalid array index in $$ref: " + (*ptr))
+                    >> errors.new("json_schema: invalid array index in $ref: " + (*ptr))
                 }
                 if idx < 0 || idx >= doc.count(cur) {
-                    >> errors.new("json_schema: $$ref index out of range: " + (*ptr))
+                    >> errors.new("json_schema: $ref index out of range: " + (*ptr))
                 }
                 cur = doc.at(cur, idx) >>>
             } else {
-                >> errors.new("json_schema: unresolved $$ref: " + (*ptr))
+                >> errors.new("json_schema: unresolved $ref: " + (*ptr))
             }
             st = i + 1
         }
@@ -1563,8 +1563,8 @@ fn pattern_to_gbnf(pat &string, rules_out $&string, next_id $&int) string {
 
 fn collect_effective_schemas(doc &json.Doc, ctx $&SchemaCtx, node int, seen_ptrs $&[]string, out $&[]int) int {
     if node < 0 || !doc.is_dict(node) { << 0 }
-    if doc.has(node, "$$ref") {
-        rn := doc.get(node, "$$ref") >>>
+    if doc.has(node, "$ref") {
+        rn := doc.get(node, "$ref") >>>
         if doc.is_string(rn) {
             ptr := doc.as_string(rn) >>>
             $already := false
@@ -1601,8 +1601,8 @@ fn emit_schema_rule(doc &json.Doc, ctx $&SchemaCtx, node int, rname string, rule
         << rname
     }
     // Pure $ref memoization (supports shared and recursive $defs/$ref!)
-    if doc.has(node, "$$ref") && !doc.has(node, "allOf") && !doc.has(node, "properties") && !doc.has(node, "type") {
-        rn := doc.get(node, "$$ref") >>>
+    if doc.has(node, "$ref") && !doc.has(node, "allOf") && !doc.has(node, "properties") && !doc.has(node, "type") {
+        rn := doc.get(node, "$ref") >>>
         if doc.is_string(rn) {
             ptr := doc.as_string(rn) >>>
             if ctx.ref_rules.has(ptr) {
