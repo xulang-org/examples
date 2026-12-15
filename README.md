@@ -2,6 +2,8 @@
 
 <p align="center"><img src="brand/xu_classic.svg" alt="Xu" width="72" height="72"></p>
 
+[English](README.en.md) · [简体中文](README.md)
+
 语言教程、可运行示例与桌面 / 移动端 / 多媒体引擎（`xum`）/ 游戏引擎（`nexus`）/ 操作系统（`xuos`）/ 嵌入式 / 裸机示例的独立仓库。
 
 默认与语言仓库 `xu`、`packages`、`xum`、`nexus`、`xuos` 放在同级目录，使用当前产品编译器；贡献规则见
