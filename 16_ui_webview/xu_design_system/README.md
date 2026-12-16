@@ -39,4 +39,4 @@ xu build 16_ui_webview/xu_design_system/server.xu -o build/xu_design_server
 - 默认 `127.0.0.1:8088`，不要直接暴露到公网。
 - Linux 当前串行处理连接；这是 stackful worker 修复前的可靠性回退，不是高并发承诺。
 - 目录服务会拒绝 `..` 路径逃逸；静态资源更新后重启进程即可生效。
-- `xu_design_server.xin` 等 `.xin` 是本机生成物，不是跨平台发布基线；目标 Linux 请用 `--target linux-x64` 重新构建并核对 SHA-256。
+- `build/xu_design_server` 等本机编译二进制不是跨平台发布基线；目标 Linux 请用 `--target linux-x64` 重新构建并核对 SHA-256。
