@@ -1317,7 +1317,7 @@
       "code": "0xe9bb",
       "unicode": "\\e9bb",
       "category": "Files & Media",
-      "label": "可执行机器码 (.xin)"
+      "label": "可执行机器码"
     },
     {
       "name": "file-text",

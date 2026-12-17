@@ -9,7 +9,6 @@ __pycache__/
 *.pyc
 .pytest_cache/
 .DS_Store
-*.xin
 *.exe
 *.o
 *.a
