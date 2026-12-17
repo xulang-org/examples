@@ -132,9 +132,7 @@ SQLite 示例须先准备原生桥，当前一步链接流程仅支持 macOS，�
 
 ## 本地 LLM 推理
 
-| 目录 | 内容与运行提示 |
-|---|---|
-| [llm_engine](llm_engine/README.md) | 纯 Xu Transformer 推理与兼容 OpenAI 的 HTTP 服务（SafeTensors / GGUF / Paged KV / LoRA / GBNF / VLM）。 |
+> 本地大模型推理与服务引擎 `llm_engine` 已独立为 [`github.com/xulang-org/xllm`](https://github.com/xulang-org/xllm) 仓库。
 
 ## 移动端 Phone 应用
 
