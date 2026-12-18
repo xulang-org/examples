@@ -128,9 +128,7 @@ SQLite examples require preparing the native bridge first; the current single-st
 
 ## Local LLM Inference
 
-| Directory | Contents & Run Notes |
-|---|---|
-| [llm_engine](llm_engine/README.md) | Pure-Xu Transformer inference and OpenAI-compatible HTTP server (SafeTensors / GGUF / Paged KV / LoRA / GBNF / VLM). |
+> The `llm_engine` local LLM inference and serving engine has moved to its own standalone repository: [`github.com/xulang-org/xllm`](https://github.com/xulang-org/xllm).
 
 ## Mobile Phone Apps
 
