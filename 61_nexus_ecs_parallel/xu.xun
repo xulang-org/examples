@@ -1,6 +1,6 @@
 module: example/nexus_ecs_parallel
 version: !ver 0.1.0
-xu: !ver 0.17.1
+xu: !ver 0.19.0
 
 require:
   "github.com/xulang-org/nexus": file:../../nexus
