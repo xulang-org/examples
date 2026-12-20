@@ -1,0 +1,84 @@
+@main
+
+#crypto/chacha20poly1305
+#crypto/ed25519
+#crypto/hmac
+#crypto/sha256
+#encoding/hex
+
+fn verify_bad_aad_rejected(xaead &chacha20poly1305.XAead, nonce &string, sealed &string, bad_aad &string) bool {
+    _ := xaead.open(nonce, sealed, bad_aad) >>> (err) {
+        _ := err
+        << true
+    }
+    << false
+}
+
+fn main() int {
+    // 1. Ed25519 数字签名与防篡改校验
+    seed := sha256.sum256_bytes("xulang-ed25519-demo-seed-v1")
+    priv_key := ed25519.new_key_from_seed(seed) >>> (err) {
+        println("ed25519 keygen error: " + err.msg())
+        << 1
+    }
+    pub_key := ed25519.public(&priv_key) >>> (err) {
+        println("ed25519 public error: " + err.msg())
+        << 1
+    }
+
+    payload := "xulang-release-manifest:v0.18.0:sha256=ok"
+    sig := ed25519.sign(&priv_key, &payload) >>> (err) {
+        println("ed25519 sign error: " + err.msg())
+        << 1
+    }
+    tampered := "xulang-release-manifest:v0.18.0:sha256=evil"
+    if !ed25519.verify(&pub_key, &payload, &sig) || ed25519.verify(&pub_key, &tampered, &sig) {
+        println("ed25519 verification check failed")
+        << 2
+    }
+
+    // 2. XChaCha20-Poly1305 (24B nonce) AEAD 认证加密
+    aead_key := sha256.sum256_bytes("xulang-xchacha20-session-key")
+    xaead := chacha20poly1305.new_x(&aead_key) >>> (err) {
+        println("xchacha20 init error: " + err.msg())
+        << 1
+    }
+    nonce24 := "xulang-24byte-nonce-0001"
+    aad := "channel=control;epoch=42"
+    secret := "CAPABILITY_TOKEN=0x03000020;RIGHTS=READ|MAP"
+
+    sealed := xaead.seal(&nonce24, &secret, &aad) >>> (err) {
+        println("xchacha20 seal error: " + err.msg())
+        << 1
+    }
+    opened := xaead.open(&nonce24, &sealed, &aad) >>> (err) {
+        println("xchacha20 open error: " + err.msg())
+        << 1
+    }
+    if opened != secret {
+        println("xchacha20 plaintext mismatch")
+        << 3
+    }
+
+    bad_aad := "channel=control;epoch=43"
+    if !verify_bad_aad_rejected(&xaead, &nonce24, &sealed, &bad_aad) {
+        println("xchacha20 failed to reject modified AAD")
+        << 4
+    }
+
+    // 3. HMAC-SHA256 常量时间认证码比较
+    mac_key := "xu-cluster-shared-hmac-secret"
+    tag_a := hmac.sum256(&mac_key, &sealed)
+    tag_b := hmac.sum256(&mac_key, &sealed)
+    if !hmac.equal(&tag_a, &tag_b) {
+        println("hmac constant-time compare failed")
+        << 5
+    }
+
+    pub_hex := hex.encode_to_string(pub_key)[0:16]
+    sig_hex := hex.encode_to_string(sig)[0:16]
+    println("Ed25519 OK: pub=" + pub_hex + "... sig=" + sig_hex + "... tamper_reject=true")
+    println("XChaCha20-Poly1305 OK: ct_len=" + str(sealed.len) + " aad_tamper_reject=true")
+    println("HMAC-SHA256 OK: tag=" + tag_a[0:24] + "...")
+    << 0
+}

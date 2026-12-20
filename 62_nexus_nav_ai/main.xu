@@ -1,0 +1,163 @@
+@main
+
+#math
+#strconv
+#strings
+bt #"github.com/xulang-org/nexus/ai/bt"
+fm #"github.com/xulang-org/nexus/foundation/math"
+nav #"github.com/xulang-org/nexus/navigation"
+
+fn fmt_f(v f64) string {
+    << strconv.format_float(v, 102, 2) >>> (err) {
+        _ := err
+        << "0.00"
+    }
+}
+
+fn build_arena_navmesh() nav.NavMesh3D {
+    // 4x2 网格地面 (X: 0..20, Z: 0..10) + 1 个 75 度陡墙三角形（应被坡度阈值自动剔除）
+    $verts := []fm.Vec3{}
+    for gz in 0:3 {
+        for gx in 0:5 {
+            verts.push(fm.vec3(f64(gx) * 5.0, 0.0, f64(gz) * 5.0))
+        }
+    }
+    // 陡坡障碍顶点
+    w0 := verts.len
+    verts.push(fm.vec3(0.0, 0.0, 0.0))
+    verts.push(fm.vec3(0.2, 4.0, 0.0))
+    verts.push(fm.vec3(0.0, 0.0, 2.0))
+
+    $tris := []int{}
+    $areas := []int{}
+    $flags := []int{}
+    for gz in 0:2 {
+        for gx in 0:4 {
+            i0 := gz * 5 + gx
+            i1 := i0 + 1
+            i2 := i0 + 5
+            i3 := i2 + 1
+            // 中间下半区 (gx==1..2, gz==0) 设为 Area 1（泥沼区）
+            $area := 0
+            if gz == 0 && (gx == 1 || gx == 2) {
+                area = 1
+            }
+            tris.push(i0) tris.push(i2) tris.push(i1)
+            areas.push(area) flags.push(1)
+            tris.push(i1) tris.push(i2) tris.push(i3)
+            areas.push(area) flags.push(1)
+        }
+    }
+    // 附加不可行走陡墙面
+    tris.push(w0) tris.push(w0 + 1) tris.push(w0 + 2)
+    areas.push(0) flags.push(1)
+
+    << nav.build_navmesh(&verts, &tris, 0.785398, &areas, &flags) >>>
+}
+
+fn build_squad_bt() bt.BehaviorTree {
+    $tree := bt.new_tree()
+    root := tree.add_reactive_selector("TacticalRoot")
+
+    // 分支 1：HP < 30 -> 紧急撤退至掩体
+    retreat_seq := tree.add_sequence("RetreatBranch")
+    c_low_hp := tree.add_cond_lt("hp", 30.0)
+    a_retreat := tree.add_action("MoveToCover", 1.0)
+    tree.add_child(retreat_seq, c_low_hp) >>>
+    tree.add_child(retreat_seq, a_retreat) >>>
+
+    // 分支 2：发现敌人且弹药 > 0 -> 追击并射击
+    combat_seq := tree.add_sequence("EngageBranch")
+    c_enemy := tree.add_cond_bool("enemy_visible", true)
+    c_ammo := tree.add_cond_gt("ammo", 0.0)
+    a_engage := tree.add_action("EngageTarget", 2.0)
+    tree.add_child(combat_seq, c_enemy) >>>
+    tree.add_child(combat_seq, c_ammo) >>>
+    tree.add_child(combat_seq, a_engage) >>>
+
+    // 分支 3：默认巡逻推进
+    a_patrol := tree.add_action("AdvancePatrol", 0.0)
+
+    tree.add_child(root, retreat_seq) >>>
+    tree.add_child(root, combat_seq) >>>
+    tree.add_child(root, a_patrol) >>>
+    << tree
+}
+
+fn run_demo() int {
+    mesh := build_arena_navmesh() >>>
+    // 16 个可行走地面三角形保留，1 个陡墙三角形被自动剔除
+    if mesh.poly_count() != 16 {
+        println("expected 16 walkable polys, got " + str(mesh.poly_count()))
+        << 2
+    }
+
+    // Area 1 (泥沼) 代价设为 6.0，A* + Funnel 自动绕开 Z=0..5 的泥沼走 Z>=5 走廊
+    costs := [1.0, 6.0]
+    path := mesh.find_path(fm.vec3(1.0, 0.0, 2.0), fm.vec3(19.0, 0.0, 2.0), 1, &costs) >>>
+    if path.len < 2 {
+        println("find_path returned empty path")
+        << 3
+    }
+
+    // ORCA 多智能体对向交汇避障
+    $crowd := nav.new_crowd_solver_3d()
+    a0 := crowd.add_agent(&mesh, fm.vec3(2.0, 0.0, 7.5), 0.45, 4.5, 18.0, 1, &costs) >>>
+    a1 := crowd.add_agent(&mesh, fm.vec3(18.0, 0.0, 7.5), 0.45, 4.5, 18.0, 1, &costs) >>>
+    _ := crowd.set_agent_target(&mesh, a0, fm.vec3(18.0, 0.0, 7.5)) >>>
+    _ := crowd.set_agent_target(&mesh, a1, fm.vec3(2.0, 0.0, 7.5)) >>>
+
+    $min_sep := 999.0
+    for _ in 0:120 {
+        _ := crowd.step(1.0 / 30.0, &mesh) >>>
+        p0 := crowd.agent_position(a0) >>>
+        p1 := crowd.agent_position(a1) >>>
+        d := p0.sub(p1).length()
+        if d < min_sep { min_sep = d }
+    }
+    p0_end := crowd.agent_position(a0) >>>
+    p1_end := crowd.agent_position(a1) >>>
+
+    // 行为树在 3 种战场黑板状态下的决策切换
+    tree := build_squad_bt() >>>
+    $runner := bt.new_runner(&tree)
+    $bb := bt.new_blackboard()
+
+    $decisions := []string{}
+    // 状态 1：满血巡逻 -> AdvancePatrol
+    bb.set_f64("hp", 95.0)
+    bb.set_f64("ammo", 24.0)
+    bb.set_bool("enemy_visible", false)
+    _ := runner.tick(&tree, $&bb, 0.016) >>>
+    acts1 := runner.drain_actions()
+    decisions.push(acts1[0].name)
+
+    // 状态 2：接敌开火 -> EngageTarget
+    bb.set_bool("enemy_visible", true)
+    _ := runner.tick(&tree, $&bb, 0.016) >>>
+    acts2 := runner.drain_actions()
+    decisions.push(acts2[0].name)
+
+    // 状态 3：受创低血量 -> MoveToCover 抢占高优先级分支
+    bb.set_f64("hp", 18.0)
+    _ := runner.tick(&tree, $&bb, 0.016) >>>
+    acts3 := runner.drain_actions()
+    decisions.push(acts3[0].name)
+
+    if !(p0_end.x > 16.5) || !(p1_end.x < 3.5) || min_sep < 0.85 || math.abs( 0.0 ) < 0.0 {
+        println("crowd avoidance check failed: min_sep=" + fmt_f(min_sep))
+        << 4
+    }
+
+    println("NavMesh3D OK: walkable_polys=" + str(mesh.poly_count()) + " (steep wall filtered) funnel_waypoints=" + str(path.len))
+    println("ORCA CrowdSolver3D OK: agent0_x=" + fmt_f(p0_end.x) + " agent1_x=" + fmt_f(p1_end.x) + " min_separation=" + fmt_f(min_sep) + "m")
+    println("BehaviorTree Tactical Transitions: " + strings.join(decisions, " -> "))
+    << 0
+}
+
+fn main() int {
+    << run_demo() >>> (err) {
+        println("nexus nav/ai error: " + err.msg())
+        << 1
+    }
+}

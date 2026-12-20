@@ -1,0 +1,14 @@
+@main
+
+const MAX = 100
+
+fn main() int {
+    name := "Xu"
+    $age := 20
+    age += 1
+
+    println(name)
+    println(age)
+    println(MAX)
+    << 0
+}

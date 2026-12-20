@@ -1,0 +1,139 @@
+@main
+
+#os
+#runtime
+#time
+
+fn cap_receiver_fiber(rx_ep int, expected_len int, out_ch chan int) {
+    $tag := 0
+    $cap_h := 0
+    msg := runtime.xuos_chan_recv(rx_ep, $&tag, $&cap_h)
+    if tag != 0x564D4F31 || msg != "XFER-RO-VMO" || cap_h <= 0 {
+        out_ch <- -10
+        <<
+    }
+    payload := runtime.xuos_vmo_read_str(cap_h, expected_len)
+    // 验证单调权限衰减：只读 VMO 句柄执行写入必须返回 KERR_ACCESS_DENIED (-4)
+    blocked := "MUTATE"
+    rc_deny := runtime.xuos_vmo_write_at(cap_h, 0, &blocked)
+    _ := runtime.xuos_handle_close(cap_h)
+    if rc_deny != -4 {
+        out_ch <- -20
+        <<
+    }
+    out_ch <- payload.len
+}
+
+fn spsc_ring_consumer(cons_va int, count int, done_ch chan int) {
+    $acc := 0
+    $got := 0
+    $spins := 0
+    while got < count && spins < 100000 {
+        if runtime.xuos_shm_ring_pending(cons_va) == 0 {
+            runtime.gosched()
+            spins += 1
+            ->
+        }
+        $tag := 0
+        m := runtime.xuos_shm_ring_pop(cons_va, $&tag)
+        acc += m.len + tag
+        got += 1
+    }
+    done_ch <- acc
+}
+
+fn main() int {
+    // 1. 0-syscall XexStartInfo & 内联 RDTSC 时钟校验
+    if runtime.goos() != "xuos" || os.getpagesize() != 4096 || os.num_cpu() < 1 {
+        println("[XUOS-APP] invalid runtime metadata")
+        << 1
+    }
+    t0 := time.now()
+    t1 := time.now()
+    if t1 < t0 {
+        println("[XUOS-APP] non-monotonic clock")
+        << 2
+    }
+
+    // 2. OBJ_VMO 持久化共享内存视图 + O(1) Copy-on-Write 克隆分裂 + SQPOLL VFS 直写
+    vh := runtime.xuos_vmo_create(2)
+    va := runtime.xuos_vmo_map(vh, 2, true)
+    if vh <= 0 || va <= 4096 {
+        println("[XUOS-APP] vmo create/map failed")
+        << 3
+    }
+    seed := "XUOS-PERSISTENT-VMO-ZERO-SYSCALL-VIEW!"
+    _ := runtime.xuos_view_write_str(va, 0, &seed)
+
+    tmp_path := "/tmp/xuos_example_vmo.bin"
+    _ := runtime.xuos_ring_vfs_write_vmo(&tmp_path, vh, 0, seed.len)
+    _ := runtime.xuos_ring_vfs_read_vmo(&tmp_path, vh, 4096, seed.len)
+    os.remove(tmp_path + "") >>> (err) {
+        _ := err
+        << 4
+    }
+
+    cow_h := runtime.xuos_vmo_clone_cow(vh)
+    cow_va := runtime.xuos_vmo_map(cow_h, 2, true)
+    cow_override := "XUOS-COW-PRIVATE-PAGE-SPLIT-ISOLATED!!"
+    _ := runtime.xuos_view_write_str(cow_va, 0, &cow_override)
+    orig_head := runtime.xuos_view_read_str(va, 0, seed.len)
+    priv_head := runtime.xuos_view_read_str(cow_va, 0, cow_override.len)
+    _ := runtime.xuos_vmo_unmap(cow_va, 2)
+    _ := runtime.xuos_vmo_unmap(va, 2)
+    _ := runtime.xuos_handle_close(cow_h)
+    _ := runtime.xuos_handle_close(vh)
+    if orig_head != seed || priv_head != cow_override {
+        println("[XUOS-APP] CoW isolation failed")
+        << 5
+    }
+
+    // 3. XuChannel 跨协程能力句柄传递与权限单调衰减 (RIGHT_READ | RIGHT_MAP = 17)
+    $ep_a := 0
+    $ep_b := 0
+    if runtime.xuos_chan_create($&ep_a, $&ep_b) != 0 {
+        << 6
+    }
+    cap_str := "XUOS-ATTENUATED-READONLY-CAPABILITY!"
+    cap_vh := runtime.xuos_vmo_create_str(&cap_str)
+    ro_vh := runtime.xuos_handle_dup(cap_vh, 17)
+    res_ch := chan int{cap: 1}
+    xu cap_receiver_fiber(ep_b, cap_str.len, res_ch)
+    hdr_msg := "XFER-RO-VMO"
+    _ := runtime.xuos_chan_send(ep_a, 0x564D4F31, &hdr_msg, ro_vh)
+    rx_len := <-res_ch
+    _ := runtime.xuos_handle_close(ro_vh)
+    _ := runtime.xuos_handle_close(cap_vh)
+    _ := runtime.xuos_handle_close(ep_a)
+    _ := runtime.xuos_handle_close(ep_b)
+    if rx_len != cap_str.len {
+        << 7
+    }
+
+    // 4. 64B 缓存行分离无锁 SPSC 共享内存环 (`XUSHMRNG`, 64 条零系统调用消息)
+    ring_vh := runtime.xuos_vmo_create(1)
+    cons_vh := runtime.xuos_handle_dup(ring_vh, 31)
+    prod_va := runtime.xuos_vmo_map(ring_vh, 1, true)
+    cons_va := runtime.xuos_vmo_map(cons_vh, 1, true)
+    _ := runtime.xuos_shm_ring_init(prod_va)
+    ring_done := chan int{cap: 1}
+    xu spsc_ring_consumer(cons_va, 64, ring_done)
+    $exp_acc := 0
+    for i in 0:64 {
+        tag := 0x100 + i
+        m := "RING-MSG-" + str(i)
+        _ := runtime.xuos_shm_ring_push(prod_va, tag, &m)
+        exp_acc += m.len + tag
+    }
+    got_acc := <-ring_done
+    _ := runtime.xuos_vmo_unmap(cons_va, 1)
+    _ := runtime.xuos_vmo_unmap(prod_va, 1)
+    _ := runtime.xuos_handle_close(cons_vh)
+    _ := runtime.xuos_handle_close(ring_vh)
+    if got_acc != exp_acc {
+        << 8
+    }
+
+    println("[XUOS-HOSTED-EXAMPLE] pid=" + str(os.getpid()) + " vmo_cow=OK cap_attenuate=OK shm_ring_64=OK")
+    << 0
+}

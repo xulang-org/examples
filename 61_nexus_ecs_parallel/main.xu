@@ -1,0 +1,86 @@
+@main
+
+#strconv
+ecs #"github.com/xulang-org/nexus/ecs"
+fm #"github.com/xulang-org/nexus/foundation/math"
+
+fn fmt_f(v f64) string {
+    << strconv.format_float(v, 102, 2) >>> (err) {
+        _ := err
+        << "0.00"
+    }
+}
+
+fn run_sim() int {
+    $world := ecs.new_ecs_world()
+
+    unit_mask := ecs.COMP_TRANSFORM | ecs.COMP_VELOCITY | ecs.COMP_BOUNDS | ecs.COMP_HEALTH | ecs.COMP_AUDIO
+    spark_mask := ecs.COMP_TRANSFORM | ecs.COMP_VELOCITY | ecs.COMP_PARTICLE
+
+    units := world.spawn_batch(unit_mask, 1024) >>>
+    sparks := world.spawn_batch(spark_mask, 1024) >>>
+
+    for i in 0:units.len {
+        h := units[i]
+        world.set_transform(h, fm.vec3(f64(i % 32) * 1.5, 0.0, f64(i / 32) * 1.5), fm.vec3(1.0, 2.0, 1.0)) >>>
+        world.set_velocity(h, fm.vec3(2.0, 0.0, 1.0)) >>>
+        world.set_health(h, 60.0, 100.0, 15.0) >>>
+        world.set_audio(h, 50.0, 1.0) >>>
+    }
+    for i in 0:sparks.len {
+        h := sparks[i]
+        world.set_transform(h, fm.vec3(0.0, 1.0, 0.0), fm.vec3(0.2, 0.2, 0.2)) >>>
+        world.set_velocity(h, fm.vec3(f64((i % 7) - 3), 6.0, f64((i % 5) - 2))) >>>
+        world.set_particle(h, 0.0, 0.75, 0.8) >>>
+    }
+
+    schedule := ecs.compile_schedule(&[
+        ecs.sys_damp_velocity(),
+        ecs.sys_integrate_velocity(),
+        ecs.sys_update_bounds(),
+        ecs.sys_audio_attenuation(),
+        ecs.sys_health_regen(),
+        ecs.sys_step_particles()
+    ]) >>>
+
+    $pool := ecs.new_worker_pool(4) >>>
+    ctx := ecs.FrameContext{
+        dt: 1.0 / 60.0,
+        listener: fm.vec3(10.0, 0.0, 10.0),
+        workers: 4
+    }
+
+    $processed := 0
+    for _ in 0:60 {
+        processed = ecs.execute_with_pool(&pool, &world, &schedule, ctx) >>>
+    }
+    pool.close() >>>
+
+    u0_pos := world.get_position(units[0]) >>>
+    u0_hp := world.get_health(units[0]) >>>
+    u0_gain := world.get_audio_attenuated(units[0]) >>>
+    u0_bounds := world.get_world_bounds(units[0]) >>>
+    s0_age := world.get_particle_age(sparks[0]) >>>
+
+    if processed != 2048 || u0_pos.x < 1.9 || u0_hp < 74.5 || s0_age < 0.74 {
+        println("ecs simulation verification failed")
+        << 2
+    }
+
+    println("Nexus ECS World: entities=" + str(world.entity_count()) +
+        " archetypes=" + str(world.archetype_count()) +
+        " chunks=" + str(world.chunk_count()) +
+        " conflict_free_stages=" + str(schedule.stages.len))
+    println("Unit[0] after 60 frames (1.0s): pos=(" + fmt_f(u0_pos.x) + ", " + fmt_f(u0_pos.y) + ", " + fmt_f(u0_pos.z) +
+        ") hp=" + fmt_f(u0_hp) + " audio_gain=" + fmt_f(u0_gain) +
+        " aabb_max_y=" + fmt_f(u0_bounds.maximum.y))
+    println("Spark[0] particle age=" + fmt_f(s0_age) + "s (4-worker coroutine pool OK)")
+    << 0
+}
+
+fn main() int {
+    << run_sim() >>> (err) {
+        println("nexus ecs error: " + err.msg())
+        << 1
+    }
+}

@@ -1,0 +1,146 @@
+@main
+
+#os
+#os/mmap
+color #"github.com/xulang-org/xum/core/color"
+media #"github.com/xulang-org/xum/core/media"
+rational #"github.com/xulang-org/xum/core/rational"
+mhash #"github.com/xulang-org/xum/format/hash"
+inspect #"github.com/xulang-org/xum/format/inspect"
+mp4 #"github.com/xulang-org/xum/format/mp4"
+
+fn remove_quiet(p string) {
+    os.remove(p) >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+fn close_map_quiet(m $&mmap.Mapping) {
+    m.close() >>> (err) {
+        _ := err
+        <<
+    }
+}
+
+fn append_u32_be(out $&string, v int) {
+    out.push_byte((v >> 24) & 255)
+    out.push_byte((v >> 16) & 255)
+    out.push_byte((v >> 8) & 255)
+    out.push_byte(v & 255)
+}
+
+fn build_synthetic_avc_payload_and_stream(raw_path string) media.StreamInfo {
+    $blob := ""
+    $s := media.empty_stream(1)
+    s.kind = media.TRACK_VIDEO
+    s.codec = media.CODEC_H264
+    s.codec_tag = "avc1"
+    s.width = 1920
+    s.height = 1080
+    s.timebase = rational.make(1, 30000)
+    s.color = color.bt709()
+    s.language = "eng"
+    s.title = "Main Camera"
+    // Minimal AVCDecoderConfigurationRecord (avcC)
+    s.extradata = [
+        u8(1), u8(100), u8(0), u8(40), u8(255), u8(225),
+        u8(0), u8(4), u8(103), u8(100), u8(0), u8(40),
+        u8(1), u8(0), u8(4), u8(104), u8(235), u8(239), u8(32)
+    ]
+    s.extradata_box = "avcC"
+
+    // 2 个 GOP，共 12 帧（含 I 帧、P 帧与 B 帧重排 PTS != DTS）
+    pts_order := [0, 2, 1, 4, 3, 5, 6, 8, 7, 10, 9, 11]
+    for fi in 0:12 {
+        is_idr := (fi % 6) == 0
+        $payload_len := 180
+        $nal_hdr := 0x41
+        if is_idr {
+            payload_len = 640
+            nal_hdr = 0x65
+        }
+        off := blob.len
+        append_u32_be($&blob, payload_len)
+        blob.push_byte(nal_hdr)
+        for k in 1:payload_len {
+            blob.push_byte((fi * 31 + k * 17) & 255)
+        }
+        s.samples.push(media.SampleEntry{
+            offset: off,
+            size: 4 + payload_len,
+            pts: pts_order[fi] * 1001,
+            dts: fi * 1001,
+            duration: 1001,
+            is_key: is_idr
+        })
+    }
+    media.analyze_stream_stats($&s)
+    os.write(raw_path, blob) >>>
+    << s
+}
+
+fn run_demo() int {
+    raw_path := "/tmp/xum_ex59_nalus.bin"
+    fast_mp4 := "/tmp/xum_ex59_faststart.mp4"
+    frag_mp4 := "/tmp/xum_ex59_fragmented.mp4"
+
+    vstream := build_synthetic_avc_payload_and_stream(raw_path + "") >>>
+    $src_map := mmap.open(raw_path + "") >>>
+
+    extra := mp4.Mp4ExtraMeta{
+        tags: [
+            media.TagEntry{key: "title", value: "Xu Broadcast Demo"},
+            media.TagEntry{key: "encoder", value: "XUM Pure-Xu Muxer"}
+        ],
+        chapters: [
+            media.ChapterEntry{start_ms: 0, title: "GOP 1 Intro"},
+            media.ChapterEntry{start_ms: 200, title: "GOP 2 Action"}
+        ],
+        cover_bytes: []u8{},
+        cover_type: 14
+    }
+
+    streams := [vstream]
+    srcs := [0]
+    fast_bytes := mp4.write_faststart_tagged(&src_map, &src_map, false, &streams, &srcs, &extra, fast_mp4 + "") >>> (err) {
+        close_map_quiet($&src_map)
+        println("write_faststart_tagged failed: " + err.msg())
+        << 1
+    }
+    frag_bytes := mp4.write_fragmented_mp4(&src_map, &streams, frag_mp4 + "") >>> (err) {
+        close_map_quiet($&src_map)
+        println("write_fragmented_mp4 failed: " + err.msg())
+        << 1
+    }
+    close_map_quiet($&src_map)
+
+    rep := inspect.inspect_file(fast_mp4 + "", 8) >>>
+    cmp := mhash.compare_media_hashes(fast_mp4 + "", frag_mp4 + "") >>>
+
+    remove_quiet(raw_path + "")
+    remove_quiet(fast_mp4 + "")
+    remove_quiet(frag_mp4 + "")
+
+    if !rep.is_faststart || rep.gop_count != 2 || rep.i_frames != 2 || rep.b_frames <= 0 {
+        println("inspect report mismatch")
+        << 2
+    }
+    if cmp.file_identical || !cmp.media_identical {
+        println("container-invariant stream hash check failed")
+        << 3
+    }
+
+    println("Faststart MP4: " + str(fast_bytes) + "B (moov@" + str(rep.moov_offset) + " < mdat@" + str(rep.mdat_offset) + ", boxes=" + str(rep.boxes.len) + ")")
+    println("GOP Inspector: frames=" + str(rep.total_frames) + " I=" + str(rep.i_frames) + " P=" + str(rep.p_frames) + " B=" + str(rep.b_frames) + " gop0=" + rep.gops[0].pattern)
+    println("Fragmented fMP4: " + str(frag_bytes) + "B")
+    println("Stream SHA-256 Parity: file_identical=" + str(cmp.file_identical) + " media_identical=" + str(cmp.media_identical) + " digest=" + cmp.media_sha256_a[0:24] + "...")
+    << 0
+}
+
+fn main() int {
+    << run_demo() >>> (err) {
+        println("xum mp4 container error: " + err.msg())
+        << 1
+    }
+}

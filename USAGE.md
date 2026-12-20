@@ -1,0 +1,376 @@
+# Xu 语言使用帮助
+
+<p align="center"><img src="brand/xu_classic.svg" alt="Xu" width="72" height="72"></p>
+
+本文按「怎么写日常代码」组织。先读 [`FEATURES.md`](FEATURES.md) 了解定位与特色记号；更细的规则见 [公开语言参考](https://xulang.org/docs/lang/syntax/)。每节末尾链到对应可运行程序。
+
+## 构建、运行与调试
+
+普通 `build`、`run` 和 `test` 默认启用编译器经过验证的优化策略，无需选择优化等级：
+
+```sh
+xu build main.xu
+xu run main.xu
+xu test .
+```
+
+源码调试构建用 `--debug-build`：关闭 MIR 优化（含内联）和默认寄存器优化，同时生成 DWARF 行号与函数信息。这适用于 `build`、`run` 和 `test`。现有调试信息主要覆盖行号和函数，并不承诺完整的局部变量观察能力。
+
+DWARF 输出目前支持 macOS 和 Linux 64 位目标。Windows PE、Linux ARM32 和裸机目标沿用现有后端能力：`--debug-build` 关闭优化，但不生成 DWARF。
+
+```sh
+xu build --debug-build main.xu
+xu run --debug-build main.xu
+xu test --debug-build .
+```
+
+`--no-opt` 单独关闭 MIR 优化和默认寄存器优化；原有 `--debug` 继续只添加调试信息，保留优化，适合分析实际运行的优化产物。`--debug-build` 等价于 `--no-opt --debug`。桌面打包由独立工具控制编译策略，目前拒绝这两个新增源码构建选项。
+
+`xu build`、`xu run` 和 `xu test` 默认开启优化。排查优化问题时使用 `--no-opt`。需要在构建时关闭优化并生成调试信息时使用 `--debug-build`。
+
+`--timings` 还输出逐函数 `ra-fn:` 诊断：寄存器或缓存路径、回退阶段、标量驻留与栈存储数量、栈帧字节数、函数代码字节数，以及被拒绝的 MIR 指令和内存影响。诊断只观察编译过程，不改变输出程序；代码大小及静态栈统计不能直接换算为运行耗时。
+
+---
+
+## 1. 程序骨架
+
+- 源文件扩展名：`.xu`，UTF-8。
+- 可执行包第一行写包声明：`@main`（库包写 `@包名`，常与目录同名）。
+- 入口：`fn main() int`（返回值作进程退出码）或 `fn main()`。
+- **无分号**；条件 / 循环**无括号**。
+- 依赖用行首 `#路径`，例如 `#errors`、`#strings`。包名是路径最后一段：`#encoding/json` → `json.parse(&text)`，返回 `json.Doc`；用 `doc.ok()` 判断是否成功，失败时读取 `doc.error()`，不使用 `>>>` 接解析错误。
+
+```xu
+@main
+
+#errors
+
+fn main() int {
+ println("hello")
+ << 0
+}
+```
+
+控制流出口用符号语句（表达式里同形符号仍是移位等）：
+
+| 语句 | 含义 |
+|------|------|
+| `<<` / `<< expr` | 返回 |
+| `>>> expr` | 抛出 `errors.Error` |
+| `<<< expr` | 进程退出 |
+| `<-` | break（语句首、无操作数） |
+| `->` | continue |
+
+示例：[`01_hello`](01_hello)
+
+---
+
+## 2. 绑定与常量
+
+默认**不可变**；要改写加 `$`。
+
+```xu
+name := "Xu"
+$age := 20
+age += 1
+
+const MAX = 100
+```
+
+- `:=` 推导类型；函数参数与返回类型须写明。
+- `$` 只修饰绑定，和类型上的 `$&T` 不是一回事。
+- 禁止全局可变变量；`const` 为编译期常量。
+
+示例：[`02_bindings`](02_bindings)
+
+---
+
+## 3. 常用类型
+
+| 类型 | 说明 |
+|------|------|
+| `int` | i64，默认整数 |
+| `bool` | `true` / `false` |
+| `string` | 双引号字面量；拥有型，切片拷贝 |
+| `f64` | 浮点 |
+| `i32` / `u32` / `u8` / `byte` | 独立窄整数；无隐式拓宽；算术 wrap |
+| `[]T` | 动态数组 |
+| `struct` / `enum` | 组合与标签联合 |
+| `&T` / `$&T` | 共享 / 独占借用 |
+| `any` | 动态盒（写一次；`is` / `as`） |
+| `map[string]int` 等 | 键为 `int` 或 `string`；值不可为引用，owning 值须遵守所有权规则 |
+
+字面量：`42`、`0xFF`、`0b1010`、`1_000_000`、`3.14`、`"hi"`、`` `多行` ``、`[1, 2, 3]`。
+
+---
+
+## 4. 控制流
+
+```xu
+if age >= 18 {
+ println("adult")
+} else {
+ println("minor")
+}
+
+match age {
+ 0:13 { println("child") }
+ 13:20 { println("teen") }
+ else { println("adult") }
+}
+
+for i in 0:5 { println(i) } // [0, 5)：0,1,2,3,4
+for n in nums { println(n) }
+while n > 0 { n -= 1 }
+for { ... <- ... } // 无限循环 + break
+```
+
+字符串 `match` 必须有 `else`。`->` / `<-` 写在语句首。
+
+示例：[`03_control_flow`](03_control_flow)
+
+---
+
+## 5. 函数、结构体与方法
+
+没有 class：用 `struct` + 方法。
+
+```xu
+fn add(a int, b int) int {
+ << a + b
+}
+
+struct Counter {
+ n int
+}
+
+fn (c Counter) get() int { << c.n }
+
+fn (c $&Counter) inc() {
+ c.n += 1
+}
+```
+
+- 值接收者：只读语义。
+- `$&` 接收者：调用方绑定须为 `$`，或已是 `$&`。
+- 字段默认**包内可见**；跨模块字段加 `pub` 或 `pub:` 区块。
+
+示例：[`04_functions_methods`](04_functions_methods)
+
+---
+
+## 6. 错误处理：`>>>` + `>>> (err)`
+
+**不要** `Result` / `Ok` / `Err` / `?` / 双返回值。
+
+```xu
+#errors
+
+fn read_name(ok bool) string {
+ if !ok {
+ >> errors.new("empty")
+ }
+ << "ada"
+}
+
+fn main() int {
+ s := read_name(false) >>> (err) {
+ println(err.msg())
+ << 1 // 在 main 里常直接退出
+ }
+ println(s)
+ << 0
+}
+
+// 需要「失败给默认值」时，包一层返回 string 的函数：
+fn load_or_fallback(ok bool) string {
+ << read_name(ok) >>> (err) {
+ println(err.msg())
+ << "fallback"
+ }
+}
+```
+
+要点：
+
+1. `>>> expr` 抛出 `errors.Error`。
+2. 调用后接 `>>> (名字) { ... }` 接住；名字自定，也可简写 `>>>` 直接向上传播。
+3. 无 `>>> (err)` 时错误无法隐式忽略；能到用户边界仍未处理 → 编译错误。
+4. `>>> (err)` 块内必须对左侧赋值，或用 `<<` / `<-` / `->` / `>>>` / `<<<` 终止。
+5. `err.msg()` 只读；`err is T` 判断；`err as T` 取出并销毁盒子。
+
+示例：[`05_errors`](05_errors)
+
+---
+
+## 7. 所有权与借用
+
+无 GC：每个 owning 值同一时刻一个所有者；离开作用域自动 drop。
+
+```xu
+fn take(s string) {
+ println(s)
+ // s 在此 drop
+}
+
+fn len_of(s &string) int {
+ << s.len
+}
+
+fn append_bang(s $&string) {
+ s.push_str("!")
+}
+```
+
+| 写法 | 含义 |
+|------|------|
+| 按值传 `string` / `[]T` / owning struct | **move** |
+| `&x` | 共享借用 |
+| `$&x`（`x` 须 `$`） | 独占借用 |
+| `*r` | 解引用标量读/写（写需 `$&`） |
+
+共享借用存活期间不可写 / move / 再取 `$&`；独占借用期间禁止冲突访问。
+
+示例：[`06_ownership_borrow`](06_ownership_borrow)
+
+---
+
+## 8. 数组与字符串
+
+```xu
+$xs := [1, 2, 3]
+xs.push(4)
+for x in xs { println(x) }
+
+s := "hello"
+println(s.len)
+println(s[1:4]) // 拷贝切片，不是共享视图
+println("hi $name") // 插值
+```
+
+- 索引越界、除零：运行时 fail-loud。
+- `[]string` 的 for-in 会隐式克隆元素；其它 owning 元素规则见[所有权参考](https://xulang.org/docs/lang/memory/)。
+
+示例：[`07_arrays_strings`](07_arrays_strings)
+
+---
+
+## 9. Enum 与 match
+
+```xu
+enum Color {
+ Red
+ Green
+ Rgb(int, int, int)
+}
+
+match c {
+ Color.Red { ... }
+ Color.Green { ... }
+ Color.Rgb(r, g, b) { ... }
+}
+```
+
+- 构造：`Color.Red`、`Color.Rgb(1, 2, 3)`。
+- match 须穷尽或带 `else`。
+- 泛型：`enum Opt#T { None, Some(T) }`（见[类型参考](https://xulang.org/docs/lang/types/)）。
+- owning 载荷的 match 会**消费**主体。
+
+示例：[`08_enum_match`](08_enum_match)
+
+---
+
+## 10. 泛型、`struct@` 与 `any`
+
+一词根 **`any`**，内部分流：
+
+| 写法 | 含义 |
+|------|------|
+| 裸 `any` | 动态盒；`is` / `as` |
+| `名字# Bound` / `fn f#T(...)` | 值泛型单态 |
+| `struct@ Name` / `名字@ Bound` | 方法集约束（原 interface） |
+
+```xu
+struct@ ToString {
+ fn to_string() string
+}
+
+fn print_item(item# ToString) {
+ println(item.to_string())
+}
+
+fn identity#T(x T) T { << x }
+
+fn box_any(v any) any { << v }
+n := box_any(42)
+println(n is int)
+v := n as int
+```
+
+有匹配方法即满足约束，无需 `impl`。动态装箱对用户 `struct@` 已可用（闭世界 itable）；日常优先静态 `item# I`。
+
+示例：[`09_generics_temp`](09_generics_temp)
+
+---
+
+## 11. 并发（`xu` / `chan`）
+
+```xu
+fn worker(id int, ch chan int) {
+ ch <- id * 10
+}
+
+fn main() int {
+ ch := chan int{cap: 1}
+ xu worker(1, ch)
+ println(<-ch)
+ << 0
+}
+```
+
+- `xu f(args)` 启动协程（对应 Go 的 `go f(args)`）；`xu.pkg.f` 是包路径调用，不是 spawn。
+- Channel 转移所有权；不要把借用送进协程。
+- `select`、无缓冲会合、`close` 见[并发参考](https://xulang.org/docs/lang/concurrency/)。
+
+示例：[`10_concurrency`](10_concurrency)
+
+---
+
+## 12. 模块与工具链速查
+
+各平台 SDK 见[下载页](https://xulang.org/download/)。安装后将 `xu` 加入 `PATH`；下列命令在示例仓库根执行。若使用同级源码构建的编译器，可用 `../xu/scripts/run_product_compiler.sh --cwd "$PWD" /absolute/path/to/xu <命令>` 显式选择。
+
+```sh
+mkdir -p build
+xu build 01_hello/main.xu -o build/hello
+xu run 01_hello/main.xu
+xu build 01_hello # 目录须有 xu.xun；不递归构建子目录
+xu check 01_hello
+xu build --debug-build 01_hello/main.xu -o build/hello_debug
+xu fmt 01_hello/main.xu -w
+xu map 01_hello/main.xu
+xu doc 01_hello/main.xu -o build/hello.md
+xu test test.example.xu -v # 替换成自己的测试组件文件
+# 测试文件须命名为 test.<名称>.xu，包为 @main
+# test_* 函数无参数、无返回类型；普通源码禁止声明 test_* / bench_*
+# 目录 build/check 跳过测试组件；xu test 目录模式纳入测试组件
+# 测试选项：-run REGEXP -v -count N -failfast -list -short -bench REGEXP
+```
+
+默认编本机（`--target` 未写时看 `XUOS`/`XUARCH`，再看正在运行的编译器二进制）。交叉编译：`--target linux-arm64` 或 `XUOS` / `XUARCH`。
+
+多文件：同目录同一包；`#util` 加载 `util/*.xu` 或 `util.xu`。对外可见声明加 `pub`。
+
+---
+
+## 13. 常见坑（速记）
+
+1. **返回写 `<<`，不是 `return`**；break/continue 是 `<-` / `->`。
+2. **错误用 `>>>` + `>>> (err)`，不要 `Result`/`?`。**
+3. **默认不可变**；改绑定加 `$`，独占借用写 `$&x`。
+4. **字符串切片是拷贝**，不是共享视图。
+5. **区间用 `:`**（半开 `[start, end)`），不是 `0..n`，也不是 `0 -> n` 或 `0...9`。
+6. **`>>>` 只用于错误（`>>` 是右移）**；布尔或用 `||`。
+7. **import 写 `#errors`**，不是 `import "errors"`。
+
+进一步阅读：[语言参考](https://xulang.org/docs/lang/syntax/)与[当前实现状态](https://xulang.org/docs/status/)。

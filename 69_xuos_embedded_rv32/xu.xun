@@ -1,0 +1,3 @@
+module: example/xuos_embedded_rv32
+version: !ver 0.1.0
+xu: !ver 0.20.0

@@ -1,0 +1,82 @@
+@main
+
+#os
+#runtime
+#time
+
+fn main() int {
+    if runtime.goos() != "xuos" || runtime.goarch() != "riscv32" {
+        << 11
+    }
+    if time.now() <= 0 {
+        << 12
+    }
+
+    // 1. XU_SYS_VMAR_ALLOC 能力内存池上的动态切片扩容
+    $squares := []int{}
+    for i in 1:33 {
+        squares.push(i * i)
+    }
+    $sum := 0
+    for v in squares {
+        sum += v
+    }
+    if sum != 11440 {
+        << 13
+    }
+
+    // 2. 从引导 XuChannel 接收宿主内核授予的 4 KiB OBJ_VMO 能力句柄
+    boot_h := runtime.xuos_boot_chan_handle()
+    if boot_h <= 0 {
+        << 14
+    }
+    $tag := 0
+    $vmo_h := 0
+    boot_msg := runtime.xuos_chan_recv(boot_h, $&tag, $&vmo_h)
+    if tag != 0x58455832 || boot_msg.len == 0 || vmo_h <= 0 {
+        << 15
+    }
+
+    // 3. 硬件 RV32 NAPOT PMP 保护域下的 O(1) Copy-on-Write VMO 分裂
+    seed := runtime.xuos_vmo_read_str(vmo_h, 15)
+    cow_h := runtime.xuos_vmo_clone_cow(vmo_h)
+    rw_va := runtime.xuos_vmo_map(cow_h, 1, true)
+    if cow_h <= 0 || rw_va == 0 {
+        << 16
+    }
+    mut_str := "RV32-COW-SPLIT!"
+    _ := runtime.xuos_view_write_str(rw_va, 0, &mut_str)
+    if runtime.xuos_view_read_str(rw_va, 0, 15) != mut_str || runtime.xuos_vmo_read_str(vmo_h, 15) != seed {
+        << 17
+    }
+    _ := runtime.xuos_vmo_unmap(rw_va, 1)
+    _ := runtime.xuos_handle_close(cow_h)
+
+    // 4. 接收 XUSHMRNG 共享内存环句柄并执行零系统调用双向消息收发
+    $rtag := 0
+    $ring_h := 0
+    _ := runtime.xuos_chan_recv(boot_h, $&rtag, $&ring_h)
+    ring_va := runtime.xuos_vmo_map(ring_h, 1, true)
+    for i in 0:4 {
+        $mtag := 0
+        rx := runtime.xuos_shm_ring_pop(ring_va, $&mtag)
+        ack := "RV32-ACK:" + rx
+        _ := runtime.xuos_shm_ring_push(ring_va, 0x400 + i, &ack)
+    }
+    _ := runtime.xuos_vmo_unmap(ring_va, 1)
+    _ := runtime.xuos_handle_close(ring_h)
+
+    // 5. 单调权限衰减校验 (RIGHT_READ | RIGHT_MAP = 17)
+    ro_h := runtime.xuos_handle_dup(vmo_h, 17)
+    deny_payload := "NO"
+    if runtime.xuos_vmo_write_at(ro_h, 0, &deny_payload) != -4 {
+        << 18
+    }
+    _ := runtime.xuos_handle_close(ro_h)
+    _ := runtime.xuos_handle_close(vmo_h)
+
+    done := "XEX32-RV32-OK"
+    _ := runtime.xuos_chan_send(boot_h, 0x58524550, &done, 0)
+    println("XUOS32 RV32 XEX PASS pid=" + str(os.getpid()))
+    << 0
+}

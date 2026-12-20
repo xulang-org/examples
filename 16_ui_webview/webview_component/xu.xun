@@ -1,0 +1,5 @@
+module: example/webview_component
+version: !ver 0.1.1
+xu: !ver 0.20.0
+require:
+  "github.com/xulang-org/examples/ui_demo": file:../shared

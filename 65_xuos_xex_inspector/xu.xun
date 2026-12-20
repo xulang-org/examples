@@ -1,0 +1,3 @@
+module: example/xuos_xex_inspector
+version: !ver 0.1.0
+xu: !ver 0.20.0
